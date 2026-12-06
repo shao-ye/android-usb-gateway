@@ -62,6 +62,8 @@ flowchart LR
 │   ├── s8-gateway.example.json       # 初始最小化 sing-box 配置模板
 │   └── optional/aod_landscape.sh     # 可选：三星 S8 横屏 AOD 时钟解锁
 ├── scripts/
+│   ├── install.ps1                   # 电脑端一键全自动部署（零依赖、静默刷入、自动配网卡、云端恢复）
+│   ├── install.bat                   # Windows 双击提权启动器
 │   ├── twrp_backup.ps1               # TWRP 离线流式整机备份（USB 直写 PC）
 │   └── twrp_restore.ps1              # TWRP 离线整机校验与一键恢复
 ├── build_and_deploy.ps1              # 本地 Go 交叉编译 + ADB 热部署脚本
@@ -72,7 +74,27 @@ flowchart LR
 
 ## 快速开始
 
-### 方式一：直接下载 Release 中的 Magisk 模块包（最简单）
+### 方式一：已 Root 手机插电脑「一键全自动部署」（最推荐）
+
+适用环境：已 Root（Magisk / KernelSU / APatch）并开启「USB 调试」的安卓手机（如 Samsung Galaxy S8，Android 9~15 均兼容），**电脑端无需提前装 Go、Git 或 ADB**。
+
+以**管理员身份**打开 PowerShell，直接运行：
+
+```powershell
+# 一行远程命令自动部署（自动补齐 ADB -> 下载并校验最新 Release -> 静默刷入 -> 重启 -> 自动配 Windows RNDIS 网卡 -> 可选云同步恢复）
+irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/install.ps1 | iex
+```
+
+或克隆/下载仓库后直接双击 `scripts\install.bat`（自动申请管理员权限），或在 PowerShell 中运行：
+
+```powershell
+.\scripts\install.ps1 -DryRun                              # 仅预检设备、Root、TPROXY，不做任何修改
+.\scripts\install.ps1                                      # 完整一键部署（第 6 步提供：跳过 / 默认云同步地址 / 自定义地址）
+.\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.1.0.zip  # 离线包部署
+.\scripts\install.ps1 -Proxy http://127.0.0.1:10808        # 通过本地代理下载 GitHub Release
+```
+
+### 方式二：手动下载 Magisk 模块包刷入
 
 1. 在 [Releases](../../releases) 下载最新 `android-usb-gateway-magisk-vX.Y.Z.zip`（已由 GitHub Actions 自动打包 `s8-panel` + `sing-box` + `xray` + `geoip-cn.srs`）。
 2. 在手机 Magisk App 中「模块 → 从本地安装」刷入并重启手机。
@@ -81,9 +103,9 @@ flowchart LR
    - 子网掩码：`255.255.255.0`
    - 默认网关：`192.168.42.129`
    - 首选 DNS：`192.168.42.129`
-4. 浏览器打开 **`http://192.168.42.129:8090`**，导入节点、配置分流规则，或直接登录自建云端同步一键恢复历史配置。
+4. 浏览器打开 **`http://192.168.42.129:8090`**，导入节点、配置分流规则，或直接登录云端同步一键恢复历史配置。
 
-### 方式二：从源码编译并通过 ADB 热部署
+### 方式三：从源码编译并通过 ADB 热部署
 
 环境要求：Go 1.22+、ADB（手机开启 USB 调试并具备 Root 权限）。
 

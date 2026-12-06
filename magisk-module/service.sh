@@ -178,10 +178,31 @@ ensure_rules() {
   fi
 }
 
+set_rndis_mac() {
+  # Android 9 legacy android_usb sysfs (Samsung S8 / Snapdragon 835)
+  if [ -w /sys/devices/virtual/android_usb/android0/f_rndis/ethaddr ]; then
+    echo "$RNDIS_HOST_MAC" > /sys/devices/virtual/android_usb/android0/f_rndis/ethaddr 2>/dev/null || true
+  fi
+  # Android 10+ ConfigFS usb_gadget
+  for fn in /config/usb_gadget/g1/functions/rndis.*; do
+    [ -d "$fn" ] || continue
+    [ -w "$fn/host_addr" ] && echo "$RNDIS_HOST_MAC" > "$fn/host_addr" 2>/dev/null || true
+    [ -w "$fn/dev_addr" ] && echo "$RNDIS_DEV_MAC" > "$fn/dev_addr" 2>/dev/null || true
+  done
+}
+
 ensure_rndis() {
   usb_state=$(getprop sys.usb.state 2>/dev/null)
   usb_cfg=$(getprop sys.usb.config 2>/dev/null)
   usb_hw=$(cat /sys/devices/virtual/android_usb/android0/state 2>/dev/null)
+  if [ -z "$usb_hw" ]; then
+    for udc in /sys/class/udc/*/state; do
+      [ -r "$udc" ] || continue
+      st=$(cat "$udc" 2>/dev/null)
+      [ "$st" = "configured" ] && usb_hw="CONFIGURED" && break
+      [ "$st" = "not attached" ] && usb_hw="DISCONNECTED"
+    done
+  fi
 
   if ! ip link show rndis0 >/dev/null 2>&1 || [ "$usb_state" != "rndis,adb" ]; then
     if [ "$usb_hw" = "DISCONNECTED" ] && [ "$usb_cfg" = "rndis,adb" ]; then
@@ -190,7 +211,7 @@ ensure_rndis() {
     funcs=$(run_svc usb getFunctions 2>&1 | tr -d '\r\n ')
     if [ "$funcs" != "rndis,adb" ]; then
       echo "[watchdog] $(date) usb hw=[$usb_hw] state=[$usb_state] cfg=[$usb_cfg] funcs=[$funcs], switching to rndis,adb" >>"$WLOG"
-      echo "$RNDIS_HOST_MAC" > /sys/devices/virtual/android_usb/android0/f_rndis/ethaddr 2>/dev/null || true
+      set_rndis_mac
       run_svc usb setFunctions rndis,adb >>"$WLOG" 2>&1 || true
       sleep 3
     fi
@@ -198,7 +219,7 @@ ensure_rndis() {
   if ! ip link show rndis0 >/dev/null 2>&1; then
     return 1
   fi
-  echo "$RNDIS_HOST_MAC" > /sys/devices/virtual/android_usb/android0/f_rndis/ethaddr 2>/dev/null || true
+  set_rndis_mac
   if ! ip addr show dev rndis0 | grep -q "$RNDIS_GW_IP/24" || ! ip link show dev rndis0 | grep -q "<.*UP"; then
     ip link set rndis0 address "$RNDIS_DEV_MAC" 2>/dev/null || true
     ip link set rndis0 up 2>/dev/null || true
