@@ -163,6 +163,10 @@ function renderStatus() {
     wlanEl.innerHTML = `<span class="badge warn">未连接 Wi-Fi</span>`;
   }
   document.getElementById('stFinal').textContent = s.final_outbound || '-';
+  const verBadge = document.getElementById('panelVerBadge');
+  if (verBadge && s.panel_version) {
+    verBadge.textContent = s.panel_version;
+  }
   const bEl = document.getElementById('stBattery');
   if (bEl) {
     const b = s.battery;
@@ -1442,6 +1446,112 @@ async function deleteAdminInvite(code) {
     toast(`已删除邀请码 ${code}`);
     await loadAdminPanel();
   } catch (e) { toast(e.message, true); }
+}
+
+let lastUpdateInfo = null;
+
+async function checkPanelUpdate() {
+  const btn = document.getElementById('btnCheckUpdate');
+  const hint = document.getElementById('updateStatusHint');
+  const notesBox = document.getElementById('updateNotesBox');
+  const btnPanel = document.getElementById('btnUpgradePanel');
+  const btnFull = document.getElementById('btnUpgradeFull');
+  if (btn) { btn.disabled = true; btn.textContent = '检查中...'; }
+  try {
+    const res = await api('/api/update/check');
+    const u = res.update;
+    lastUpdateInfo = u;
+    const verBadge = document.getElementById('panelVerBadge');
+    if (verBadge) verBadge.textContent = u.current_version || 'dev';
+    const viaTxt = u.via ? `（经 ${u.via}）` : '';
+    const pub = u.published_at ? u.published_at.replace('T', ' ').replace('Z', ' UTC') : '';
+    if (u.has_update) {
+      hint.innerHTML = `<span class="badge ok">发现新版本 ${escapeHtml(u.latest_version)}</span> 当前 <code>${escapeHtml(u.current_version)}</code> · 发布时间 ${escapeHtml(pub)} ${escapeHtml(viaTxt)} · <a href="${escapeHtml(u.release_url)}" target="_blank" rel="noopener">查看 Release</a>`;
+      if (btnPanel && u.panel_asset) {
+        btnPanel.textContent = `仅升级面板 (${(u.panel_asset.size / 1048576).toFixed(1)} MB)`;
+        btnPanel.classList.remove('hidden');
+      }
+      if (btnFull && u.magisk_asset) {
+        btnFull.textContent = `全量升级含内核 (${(u.magisk_asset.size / 1048576).toFixed(1)} MB)`;
+        btnFull.classList.remove('hidden');
+      }
+      toast(`发现新版本 ${u.latest_version}`);
+    } else {
+      hint.innerHTML = `<span class="badge ok">已是最新</span> 当前版本 <code>${escapeHtml(u.current_version)}</code>，GitHub 最新 <code>${escapeHtml(u.latest_version)}</code> ${escapeHtml(viaTxt)}`;
+      if (btnPanel && u.panel_asset) {
+        btnPanel.textContent = `重装面板 (${u.latest_version})`;
+        btnPanel.classList.remove('hidden');
+      }
+      if (btnFull && u.magisk_asset) {
+        btnFull.textContent = `全量重装含内核 (${u.latest_version})`;
+        btnFull.classList.remove('hidden');
+      }
+      toast('当前已是最新版本');
+    }
+    if (notesBox) {
+      if (u.release_notes) {
+        notesBox.textContent = u.release_notes;
+        notesBox.classList.remove('hidden');
+      } else {
+        notesBox.classList.add('hidden');
+      }
+    }
+  } catch (e) {
+    toast('检查更新失败: ' + e.message, true);
+    if (hint) hint.textContent = '检查更新失败: ' + e.message;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '检查更新'; }
+  }
+}
+
+async function applyPanelUpdate(mode) {
+  const label = mode === 'full' ? '全量升级（s8-panel + sing-box + xray + service.sh，期间短暂断网约 8~12 秒）' : '仅升级面板（约 3~5 秒热重启，期间不断网）';
+  const targetVer = (lastUpdateInfo && lastUpdateInfo.latest_version) ? lastUpdateInfo.latest_version : '最新版本';
+  if (!confirm(`确认执行 ${label} 至 ${targetVer}？\n\n升级前会自动校验 SHA-256 与配置兼容性，所有节点与规则均完整保留。`)) {
+    return;
+  }
+  const btnCheck = document.getElementById('btnCheckUpdate');
+  const btnPanel = document.getElementById('btnUpgradePanel');
+  const btnFull = document.getElementById('btnUpgradeFull');
+  const hint = document.getElementById('updateStatusHint');
+  [btnCheck, btnPanel, btnFull].forEach(b => { if (b) b.disabled = true; });
+  if (hint) hint.innerHTML = `<span class="badge warn">正在下载并校验 ${escapeHtml(targetVer)}...</span> 请勿关闭页面（${mode === 'full' ? '约 15~45 秒' : '约 5~15 秒'}）`;
+  try {
+    const res = await api('/api/update/apply', {
+      method: 'POST',
+      body: JSON.stringify({ mode })
+    });
+    const r = res.result || {};
+    toast(r.message || '升级包校验并写入成功，正在重启...');
+    if (hint) hint.innerHTML = `<span class="badge ok">${escapeHtml(r.message || '正在重启新版本...')}</span> 正在等待面板恢复...`;
+    waitForPanelReconnect(r.to_version || targetVer);
+  } catch (e) {
+    toast('升级失败: ' + e.message, true);
+    if (hint) hint.innerHTML = `<span class="badge err">升级失败</span> ${escapeHtml(e.message)}`;
+    [btnCheck, btnPanel, btnFull].forEach(b => { if (b) b.disabled = false; });
+  }
+}
+
+function waitForPanelReconnect(expectVer) {
+  let tries = 0;
+  const timer = setInterval(async () => {
+    tries++;
+    try {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && d.ok && (tries >= 3 || d.panel_version === expectVer)) {
+          clearInterval(timer);
+          toast(`升级完成！当前运行版本: ${d.panel_version || expectVer}`);
+          setTimeout(() => location.reload(), 600);
+        }
+      }
+    } catch (_) {}
+    if (tries >= 35) {
+      clearInterval(timer);
+      location.reload();
+    }
+  }, 1500);
 }
 
 refreshAll();

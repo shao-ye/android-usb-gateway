@@ -18,6 +18,7 @@ import (
 	"s8-panel/internal/config"
 	"s8-panel/internal/syncer"
 	"s8-panel/internal/sysinfo"
+	"s8-panel/internal/updater"
 	"s8-panel/internal/uri"
 )
 
@@ -28,6 +29,7 @@ type Server struct {
 	Mgr        *config.Manager
 	Balancer   *balancer.Engine
 	Syncer     *syncer.Engine
+	Updater    *updater.Engine
 	ClashAddr  string
 	LeasePath  string
 	ArpPath    string
@@ -73,6 +75,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sync/admin/invites/toggle", s.handleSyncAdminInviteToggle)
 	mux.HandleFunc("/api/sync/admin/invites/delete", s.handleSyncAdminInviteDelete)
 	mux.HandleFunc("/api/sync/admin/users", s.handleSyncAdminUsers)
+	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("/api/logs", s.handleLogs)
 	mux.Handle("/api/clash/", s.clashProxyHandler())
 	mux.Handle("/", fileSrv)
@@ -171,6 +175,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	wlanIPOnly := strings.SplitN(wlanCIDR, "/", 2)[0]
 	writeJSON(w, 200, map[string]any{
 		"ok":               true,
+		"panel_version":    s.ensureUpdater().CurrentVersion,
 		"sing_box_running": alive,
 		"sing_box_pid":     pid,
 		"xray_running":     xalive,

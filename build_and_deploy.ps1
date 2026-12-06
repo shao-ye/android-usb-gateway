@@ -2,6 +2,7 @@
   [string]$Serial = "",
   [string]$ModuleDir = "",
   [string]$DefaultSyncEndpoint = "",
+  [string]$Version = "",
   [switch]$PushConfig,
   [switch]$PushXray
 )
@@ -31,9 +32,14 @@ try {
   $env:GOOS = "linux"
   $env:GOARCH = "arm64"
   $env:CGO_ENABLED = "0"
-  $ldflags = "-s -w"
+  $ver = $Version
+  if (-not $ver) {
+    $gitTag = (git describe --tags --always 2>$null | Out-String).Trim()
+    if ($gitTag) { $ver = $gitTag } else { $ver = "dev" }
+  }
+  $ldflags = "-s -w -X main.Version=$ver"
   if ($DefaultSyncEndpoint) {
-    $ldflags += " -X s8panel/internal/syncer.DefaultEndpoint=$DefaultSyncEndpoint"
+    $ldflags += " -X s8-panel/internal/syncer.DefaultEndpoint=$DefaultSyncEndpoint"
   }
   go build -trimpath -ldflags="$ldflags" -o "$ModuleDir\s8-panel" .
   if ($LASTEXITCODE -ne 0) { throw "go build failed" }

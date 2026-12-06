@@ -29,7 +29,11 @@ jobs:
 
       - name: Cross-compile s8-panel (linux/arm64)
         run: |
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/s8-panel .
+          VER="${GITHUB_REF_NAME:-dev}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VER="dev-${GITHUB_SHA::7}"
+          fi
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${VER}" -o dist/s8-panel .
           file dist/s8-panel
           ls -lh dist/s8-panel
 

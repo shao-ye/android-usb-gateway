@@ -17,6 +17,11 @@ var (
 	rootCAsPool *x509.CertPool
 )
 
+// TLSConfig returns a TLS 1.2+ config backed by the system + embedded Mozilla Root CA pool.
+func TLSConfig() *tls.Config {
+	return syncTLSConfig()
+}
+
 func syncTLSConfig() *tls.Config {
 	rootCAsOnce.Do(func() {
 		pool, err := x509.SystemCertPool()
