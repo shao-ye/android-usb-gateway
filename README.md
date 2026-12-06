@@ -22,6 +22,10 @@
 
 ## 中文
 
+### 一图看懂核心玩法
+
+![Android USB Gateway 一根 USB 线解锁 4 种并发玩法](https://image.5202021.xyz/api/rfile/android-usb-gateway-scenarios-zh.png)
+
 ### 核心特性
 
 - **即插即用 USB RNDIS / NCM 透明网关**：通过 Magisk / KernelSU / APatch 模块常驻看门狗自动维持 USB 网络共享、固定虚拟 MAC (`02:42:42:00:00:01` / `02`) 与网关 IP (`192.168.42.129/24`)，PC 插线即走全局/分流透明代理，拔线即恢复。
@@ -249,6 +253,10 @@ npx wrangler deploy
 Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9–15** `arm64-v8a` device) into a **plug-and-play USB RNDIS/NCM transparent proxy gateway & multi-port egress server** — no desktop proxy client needed and zero Android `VpnService` conflicts.
 
 > Built with pure Go standard library (zero third-party dependencies), statically compiled into a single `linux/arm64` binary with an embedded Mozilla Root CA bundle for strict TLS 1.2+ compatibility on older Android versions.
+
+### At a Glance: 4 Concurrent Workflows
+
+![Android USB Gateway 4 Concurrent Workflows Over One USB Cable](https://image.5202021.xyz/api/rfile/android-usb-gateway-scenarios-en.png)
 
 ### Highlights
 
