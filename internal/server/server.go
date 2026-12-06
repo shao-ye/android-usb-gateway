@@ -133,6 +133,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	for i := range devices {
 		seen[devices[i].IP] = true
 	}
+	usbIf := sysinfo.DetectUSBIface()
+	wanIf := sysinfo.DetectWANIface()
 	var enabledRules []config.RuleSpec
 	for _, r := range rules {
 		if r.IsEnabled() {
@@ -143,7 +145,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				ip := strings.TrimSuffix(cidr, "/32")
 				if !seen[ip] {
 					seen[ip] = true
-					devices = append(devices, sysinfo.Device{IP: ip, Iface: "rndis0", State: "CONFIGURED"})
+					devices = append(devices, sysinfo.Device{IP: ip, Iface: usbIf, State: "CONFIGURED"})
 				}
 			}
 		}
@@ -165,7 +167,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			portCount++
 		}
 	}
-	wlanCIDR := sysinfo.ReadIfaceIP("wlan0")
+	wlanCIDR := sysinfo.ReadIfaceIP(wanIf)
 	wlanIPOnly := strings.SplitN(wlanCIDR, "/", 2)[0]
 	writeJSON(w, 200, map[string]any{
 		"ok":               true,
@@ -175,7 +177,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"xray_pid":         xpid,
 		"xray_count":       len(meta.XrayNodes),
 		"port_count":       portCount,
-		"rndis_ip":         sysinfo.ReadIfaceIP("rndis0"),
+		"usb_iface":        usbIf,
+		"wan_iface":        wanIf,
+		"rndis_ip":         sysinfo.ReadIfaceIP(usbIf),
 		"wlan_ip":          wlanCIDR,
 		"wlan_ip_only":     wlanIPOnly,
 		"final_outbound":   finalOb,

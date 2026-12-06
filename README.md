@@ -18,6 +18,10 @@
 - **零知识端到端加密云同步（Cloudflare Workers + KV）**：
   - 采用「账号 + 密码」双派生零知识架构（本地 gzip + AES-256-GCM 加密，服务端无法解密任何节点与配置）。
   - 支持管理员动态生成/停用/删除邀请码、多账号完全隔离、每账号多设备（`profile`）各保留最近 15 个版本、变更自动防抖备份与本地加密文件导入/导出。
+- **Android 9 ~ 15 全版本通用化（ConfigFS + 多网卡自适应）**：
+  - 同时兼容 Android 9 传统 `android_usb` 与 **Android 10~15 ConfigFS**（`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}` 固定虚拟 MAC + UDC 拔插检测）。
+  - 自动探测 USB 共享网卡名（`rndis0` / `usb0` / `ncm0`）与上游 WAN 接口（`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`），支持 Windows RNDIS 与 USB NCM 驱动。
+  - 针对 Android 11~15 自动关闭 eBPF 共享卸载（`tether_offload_disabled=1`）、启用 `iptables -w 2` 锁等待并将转发规则插入 `FORWARD` 链首（绕过 `tetherctrl_FORWARD` 默认 `DROP`）。
 - **24/7 长期通电硬件保护**：自动启用三星 `store_mode=1` 零售护电模式（电量维持 60%~70% 不断电防鼓包），附可选横屏 AOD 桌面时钟解锁脚本。
 - **TWRP 离线 USB 流式整机备份 / 恢复**：内置 PowerShell 自动化脚本，绕过 Android 9 `ext4 RO_COMPAT_QUOTA` 限制（`-o ro,noload` 只读挂载 + 8 核 `pigz` USB 直写 PC 硬盘 + `SHA256SUMS.txt` 校验）。
 

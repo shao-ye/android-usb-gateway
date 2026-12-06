@@ -40,3 +40,30 @@ func TestReadBatteryInfo(t *testing.T) {
 		t.Fatalf("unexpected protection/health fields: %+v", got)
 	}
 }
+
+func TestIsUSBIfaceAndReadDevicesMultiAndroid(t *testing.T) {
+	for _, okName := range []string{"rndis0", "usb0", "ncm0", "rndis1"} {
+		if !IsUSBIface(okName) {
+			t.Fatalf("expected %s to be recognized as USB iface", okName)
+		}
+	}
+	for _, badName := range []string{"wlan0", "rmnet_data0", "eth0", "lo"} {
+		if IsUSBIface(badName) {
+			t.Fatalf("did not expect %s to be recognized as USB iface", badName)
+		}
+	}
+
+	dir := t.TempDir()
+	arpPath := filepath.Join(dir, "arp")
+	arpData := "IP address       HW type     Flags       HW address            Mask     Device\n" +
+		"192.168.42.252   0x1         0x2         02:42:42:00:00:02     *        ncm0\n" +
+		"192.168.42.10    0x1         0x2         00:0c:29:00:00:01     *        usb0\n" +
+		"192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlan0\n"
+	if err := os.WriteFile(arpPath, []byte(arpData), 0644); err != nil {
+		t.Fatal(err)
+	}
+	devs := ReadDevices(arpPath, filepath.Join(dir, "no-leases"))
+	if len(devs) != 2 {
+		t.Fatalf("expected 2 USB devices (ncm0 + usb0), got %d: %+v", len(devs), devs)
+	}
+}

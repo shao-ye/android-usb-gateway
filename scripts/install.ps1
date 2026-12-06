@@ -156,7 +156,7 @@ function Configure-WindowsRndis([string]$TargetHostIP, [string]$TargetGwIP) {
     $all = Get-NetAdapter -ErrorAction SilentlyContinue
     $adapter = $all | Where-Object { $_.MacAddress -eq $FixedHostMac } | Select-Object -First 1
     if (-not $adapter) {
-      $adapter = $all | Where-Object { $_.InterfaceDescription -match 'Remote NDIS' -and $_.Status -eq 'Up' } | Select-Object -First 1
+      $adapter = $all | Where-Object { ($_.InterfaceDescription -match 'Remote NDIS|UsbNcm|USB NCM') -and $_.Status -eq 'Up' } | Select-Object -First 1
     }
     if ($adapter -and $adapter.Status -eq 'Up') { break }
     Start-Sleep -Seconds 2
@@ -366,8 +366,11 @@ Write-Ok "目标设备: $Serial"
 $model   = (Invoke-Adb @("shell", "getprop ro.product.model") $Serial).StdOut.Trim()
 $brand   = (Invoke-Adb @("shell", "getprop ro.product.brand") $Serial).StdOut.Trim()
 $android = (Invoke-Adb @("shell", "getprop ro.build.version.release") $Serial).StdOut.Trim()
+$sdk     = (Invoke-Adb @("shell", "getprop ro.build.version.sdk") $Serial).StdOut.Trim()
 $abi     = (Invoke-Adb @("shell", "getprop ro.product.cpu.abi") $Serial).StdOut.Trim()
-Write-Ok "设备型号: $brand $model | Android $android | ABI: $abi"
+$cfgfs   = (Invoke-Adb @("shell", "getprop sys.usb.configfs") $Serial).StdOut.Trim()
+$usbStack = if ($cfgfs -eq "1") { "ConfigFS" } else { "android_usb" }
+Write-Ok "设备型号: $brand $model | Android $android (API $sdk) | ABI: $abi | USB: $usbStack"
 if ($abi -notmatch 'arm64') {
   Write-Err "当前仅支持 arm64-v8a 设备（检测到: $abi）。"
   exit 1

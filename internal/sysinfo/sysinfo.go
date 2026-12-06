@@ -92,7 +92,50 @@ type StatusSnapshot struct {
 	Devices        []Device `json:"devices"`
 }
 
+// IsUSBIface reports whether name is a Linux/Android USB tethering interface
+// across Android 9 (rndis0) and Android 10-15 ConfigFS (rndis0 / usb0 / ncm0).
+func IsUSBIface(name string) bool {
+	return strings.HasPrefix(name, "rndis") || strings.HasPrefix(name, "usb") || strings.HasPrefix(name, "ncm")
+}
+
+// DetectUSBIface returns the active USB tethering interface name (preferring
+// one with an IPv4 address), falling back to "rndis0".
+func DetectUSBIface() string {
+	candidates := []string{"rndis0", "usb0", "ncm0"}
+	if b, err := os.ReadFile("/data/local/tmp/s8-usb-if"); err == nil {
+		if saved := strings.TrimSpace(string(b)); saved != "" && IsUSBIface(saved) {
+			candidates = append([]string{saved}, candidates...)
+		}
+	}
+	firstFound := ""
+	for _, c := range candidates {
+		if ip := ReadIfaceIP(c); ip != "" {
+			return c
+		}
+		if firstFound == "" {
+			if _, err := net.InterfaceByName(c); err == nil {
+				firstFound = c
+			}
+		}
+	}
+	if firstFound != "" {
+		return firstFound
+	}
+	return "rndis0"
+}
+
+// DetectWANIface returns the active upstream WAN interface (Wi-Fi, Ethernet, or cellular).
+func DetectWANIface() string {
+	for _, c := range []string{"wlan0", "eth0", "rmnet_data0", "rmnet_data1", "rmnet_data2", "ccmni0", "ccmni1"} {
+		if ReadIfaceIP(c) != "" {
+			return c
+		}
+	}
+	return "wlan0"
+}
+
 func ReadDevices(arpPath, leasePath string) []Device {
+	usbIf := DetectUSBIface()
 	byIP := map[string]Device{}
 	if b, err := os.ReadFile(arpPath); err == nil {
 		lines := strings.Split(string(b), "\n")
@@ -109,7 +152,7 @@ func ReadDevices(arpPath, leasePath string) []Device {
 			if ipObj == nil || ipObj.To4() == nil || mac == "00:00:00:00:00:00" || flags == "0x0" {
 				continue
 			}
-			if iface != "rndis0" && !strings.HasPrefix(ip, "192.168.42.") {
+			if !IsUSBIface(iface) && !strings.HasPrefix(ip, "192.168.42.") {
 				continue
 			}
 			byIP[ip] = Device{IP: ip, MAC: mac, Iface: iface, State: "ARP"}
@@ -128,7 +171,7 @@ func ReadDevices(arpPath, leasePath string) []Device {
 				d.MAC = mac
 			}
 			if d.Iface == "" {
-				d.Iface = "rndis0"
+				d.Iface = usbIf
 			}
 			if host != "*" {
 				d.Hostname = host
@@ -139,8 +182,8 @@ func ReadDevices(arpPath, leasePath string) []Device {
 			byIP[ip] = d
 		}
 	}
-	// Supplement with `ip neigh show dev rndis0` on Android if /proc/net/arp misses state
-	if out, err := exec.Command("ip", "neigh", "show", "dev", "rndis0").Output(); err == nil {
+	// Supplement with `ip neigh show dev <usbIf>` on Android if /proc/net/arp misses state
+	if out, err := exec.Command("ip", "neigh", "show", "dev", usbIf).Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 4 {
@@ -153,7 +196,7 @@ func ReadDevices(arpPath, leasePath string) []Device {
 			}
 			d := byIP[ip]
 			d.IP = ip
-			d.Iface = "rndis0"
+			d.Iface = usbIf
 			for idx, f := range fields {
 				if f == "lladdr" && idx+1 < len(fields) {
 					d.MAC = fields[idx+1]
