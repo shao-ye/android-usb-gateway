@@ -82,6 +82,9 @@ textarea { width: 100%; font-family: Consolas, monospace; font-size: 12px; }
   font-weight: 600;
 }
 .btn.secondary { background: #334155; color: var(--text); }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.hint a { color: var(--accent); text-decoration: none; }
+.hint a:hover { text-decoration: underline; }
 .btn.danger { background: var(--err); color: #fff; }
 .btn.sm { padding: 4px 8px; font-size: 12px; }
 .badge { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 12px; background: #334155; white-space: nowrap; }
