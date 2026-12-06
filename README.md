@@ -25,16 +25,26 @@
 ### 核心特性
 
 - **即插即用 USB RNDIS / NCM 透明网关**：通过 Magisk / KernelSU / APatch 模块常驻看门狗自动维持 USB 网络共享、固定虚拟 MAC (`02:42:42:00:00:01` / `02`) 与网关 IP (`192.168.42.129/24`)，PC 插线即走全局/分流透明代理，拔线即恢复。
+- **单机多端口独立出口（Mixed：SOCKS5 + HTTP，免本机代理软件）**：
+  - 在「节点管理」中可为**任意节点、智能代理组或 `direct` 直连**一键自动分配（`20001+`）或自定义独立监听端口，**同一端口同时兼容 SOCKS5 与 HTTP 协议**，点击「复制」即可直填使用。
+  - **与全局透明代理并行互不干扰**：电脑默认流量继续走 USB `TPROXY` 分流，而 BitBrowser / AdsPower / HubStudio 等指纹浏览器各窗口、虚拟机或脚本只需填入 `192.168.42.129:对应端口` 即可各自独占不同出口 IP，无需在电脑上运行任何代理软件。
+  - **支持给「代理组」绑定固定端口**：把智能代理组映射到单个固定端口（如 `192.168.42.129:20010`），浏览器/应用侧配置永不改动，背后自动享受故障熔断与最优节点热切换。
+  - **仅限 USB 内网访问**：所有独立端口仅监听/放行 `192.168.42.0/24` 与本机回环，不向 Wi-Fi 局域网暴露；`vless+xhttp` 等由 Xray sidecar 承载的节点同样统一暴露为标准端口。
+- **智能代理组（滑动窗口多维评分 + 防抖滞回 + 无感热切换）**：
+  - 突破传统 `urltest` 仅按单次最低延迟频繁抖动的局限，内置纯 Go 评分调度引擎，基于最近 10 次真实探测综合评估 **成功率 + 平均延迟 + 延迟抖动（Jitter）**，提供 **粘性稳态优先**（默认：成功率 65% / 延迟 25% / 抖动 10%）与 **低延迟优先**（45% / 45% / 10%）两种策略。
+  - **故障秒级熔断 + 冷却防抖**：连续失败达到阈值（默认 2 次）立即熔断切至最高分健康节点；常规波动受冷却时间（默认 300s）与领先阈值（默认 +25%）保护，杜绝跨境网络抖动引起的频繁切换；长期高延迟或丢包自动降级切走。
+  - **零中断热切换**：通过本机 Clash API 动态切换 `selector` 出口，**不重启 `sing-box`、不断开已有长连接**；支持随时手动点选「设为当前」并记录切换历史与原因。
+  - **全链路复用**：代理组既可直接作为「概览」设备出口、「分流规则」目标/兜底出口（`final`），也可绑定独立 `mixed` 端口供指纹浏览器或程序调用。
 - **双核联动（`sing-box` + `Xray` sidecar）**：
-  - `sing-box` 负责 `TPROXY`（`12345` USB 客户端透明代理 / `12346` 手机本机透明代理）、防污染 DNS（`15353`）以及多节点 `mixed`（SOCKS5 + HTTP）独立端口分配（`20001+`，适配指纹浏览器多窗口独立 IP）。
-  - `Xray` sidecar 自动桥接 `vless+xhttp` 等协议，统一在 Web 面板管理与热重载。
+  - `sing-box` 负责 `TPROXY`（`12345` USB 客户端透明代理 / `12346` 手机本机透明代理）、防污染 DNS（`15353`）以及多端口 `mixed` 出口分发。
+  - `Xray` sidecar 自动桥接 `vless+xhttp` 等协议，统一在 Web 面板管理、测速与热重载。
 - **Android 9 ~ 15 全版本通用化（ConfigFS + 多网卡自适应）**：
   - 同时兼容 Android 9 传统 `android_usb` 与 **Android 10~15 ConfigFS**（`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}` 固定虚拟 MAC + UDC 拔插检测）。
   - 自动探测 USB 共享网卡名（`rndis0` / `usb0` / `ncm0`）与上游 WAN 接口（`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`），支持 Windows RNDIS 与原生 USB NCM 驱动。
   - 针对 Android 11~15 自动关闭 eBPF 共享卸载（`tether_offload_disabled=1`）、启用 `iptables -w 2` 锁等待并将转发规则插入 `FORWARD` 链首（绕过 `tetherctrl_FORWARD` 默认 `DROP`）。
 - **纯 Go 零依赖 Web 管理控制台（`http://192.168.42.129:8090`）**：
-  - **设备与源 IP 分流**：自动发现接入设备，支持按源 IP / CIDR 一键分配出口节点与规则排序，保存前自动执行 `sing-box check` 校验并热重启。
-  - **节点导入、测速与负载均衡**：批量导入 `vless://`、`vmess://`、`hysteria2://`、`tuic://`、`ss://`、`trojan://` 链接，内置真连接测速与自动负载均衡代理组。
+  - **设备与源 IP 分流**：自动发现接入设备，支持按源 IP / CIDR 一键分配出口节点或代理组，保存前自动执行 `sing-box check` 校验并热重启。
+  - **批量导入与真连接测速**：一键批量导入 `vless://`、`vmess://`、`hysteria2://`、`tuic://`、`ss://`、`trojan://` 链接，支持单节点/全量真连接延迟与出口 IP 探测。
   - **实时连接与流量监控**：反代本机 Clash API（`127.0.0.1:9090`），实时查看连接明细、上下行速率与日志。
   - **面板内一键检查与在线热升级**：直接在 Web 控制台检查 GitHub Releases 最新版本，提供「仅升级面板 (~7 MB，3 秒热重启不断网)」与「全量升级含内核 (~32 MB)」两档模式，升级前强制校验 `SHA256SUMS.txt`、ARM64 ELF 头与 `sing-box check`，保留全部个人配置。
 - **零知识端到端加密云同步（Cloudflare Workers + KV）**：
@@ -49,9 +59,19 @@
 
 ![节点管理与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes.png)
 
-#### 智能代理组（多维评分 + 无感热切换）
+> **多端口独立出口用法**：
+> 1. 点击右上角 **「自动分配端口 (20001+)」** 批量生成，或在单行输入端口后点 **「设端口」**（支持普通节点、智能代理组与 `direct`）。
+> 2. **指纹浏览器多窗口分 IP**（BitBrowser / AdsPower / HubStudio 等）：代理类型选 `SOCKS5` 或 `HTTP`，主机填 `192.168.42.129`，端口填对应端口号（无需账密），各窗口即刻独立出口，且不干扰电脑默认的 USB 透明代理。
+> 3. **终端 / 脚本 / 虚拟机指定出口**：直接指向 `socks5h://192.168.42.129:20001` 或 `http://192.168.42.129:20001`（例如 `curl -x socks5h://192.168.42.129:20001 https://ip.sb`）。
+
+#### 智能代理组（多维评分 + 防抖滞回 + 无感热切换）
 
 ![智能代理组](https://image.5202021.xyz/api/rfile/android-usb-gateway-groups.png)
+
+> **智能代理组用法与优势**：
+> 1. 点击 **「+ 新建代理组」**，勾选多条同区域或备用线路，选择策略（**粘性稳态优先** 或 **低延迟优先**），按需调整探测周期、连续失败熔断次数、切换冷却时间与评分领先阈值。
+> 2. 后台通过 Clash API 定时真连接探测并按滑动窗口（最近 10 次）计算综合得分：**单节点宕机秒级熔断切走，健康波动期防抖不乱跳，切换过程不重启 `sing-box`、不断开已有连接**。
+> 3. 创建完成后，既可在 **「概览」** 分配给整台 PC/虚拟机、在 **「分流规则」** 设为目标/兜底出口，也可在 **「节点管理」** 为该代理组绑定一个固定 `mixed` 端口（客户端只配一次端口，永久享有高可用自动故障转移）。
 
 #### 分流规则（域名后缀 / 目标 IP / 规则集 / 源 IP 分流）
 
@@ -224,14 +244,22 @@ Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9�
 ### Highlights
 
 - **Plug-and-Play USB RNDIS / NCM Transparent Gateway**: A persistent Magisk / KernelSU / APatch watchdog maintains USB tethering, pins the virtual MAC (`02:42:42:00:00:01` / `02`) and gateway IP (`192.168.42.129/24`), and routes connected PCs/VMs cleanly through `iptables TPROXY`.
+- **Per-Node & Per-Group Multi-Port Egress (`mixed` SOCKS5 + HTTP)**:
+  - Assign a dedicated `mixed` port (`20001+`, one-click auto-assign or custom) to **any node, smart proxy group, or `direct`** — each port speaks both SOCKS5 and HTTP simultaneously and binds exclusively to the USB subnet (`192.168.42.129`) & loopback.
+  - Runs **in parallel with USB `TPROXY`** without interfering with system-wide routing: ideal for **antidetect browsers** (BitBrowser, AdsPower, HubStudio — one unique egress IP per profile with zero desktop proxy client), VMs, or CLI tools (`curl -x socks5h://192.168.42.129:20001 https://ip.sb`).
+  - **Bind a fixed port to a Smart Proxy Group** so client apps keep a static `192.168.42.129:<port>` endpoint while automatically benefiting from health-scored failover behind the scenes.
+- **Smart Proxy Groups (Multi-Factor Scoring + Hysteresis + Seamless Hot-Failover)**:
+  - Built-in Go scoring engine (`internal/balancer`) evaluates members over a 10-sample sliding window combining **success rate, mean latency, and jitter** — supporting **Sticky Stability** (`65% / 25% / 10%`, default) and **Low Latency** (`45% / 45% / 10%`) modes.
+  - **Circuit-breaker failover + anti-flap hysteresis**: immediately switches away after consecutive failures (default `2`), while cooldown (`300s`) and score-margin (`+25%`) guards prevent noisy flapping on cross-border jitter.
+  - **Zero-downtime switching**: updates the `selector` live via local Clash API **without restarting `sing-box` or dropping active connections**, and can be assigned to devices, routing rules, `final`, or its own dedicated `mixed` port.
 - **Android 9–15 Universal Support**:
   - Dual-stack USB gadget MAC pinning for both legacy `android_usb` (Android 9) and modern **ConfigFS** (`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}`, Android 10–15).
   - Auto-detects USB interfaces (`rndis0` / `usb0` / `ncm0`) and upstream WANs (`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`), disables Android 11+ eBPF tether offload (`tether_offload_disabled=1`), and inserts `FORWARD` rules ahead of `tetherctrl_FORWARD`.
 - **Dual-Core Architecture (`sing-box` + `Xray` sidecar)**:
-  - `sing-box` handles USB & local `TPROXY`, anti-pollution DNS, and per-node `mixed` (SOCKS5 + HTTP) ports (`20001+`) for multi-profile antidetect browsers.
-  - `Xray` sidecar transparently bridges `vless+xhttp` nodes.
+  - `sing-box` handles USB & local `TPROXY`, anti-pollution DNS, and multi-port `mixed` egress.
+  - `Xray` sidecar transparently bridges `vless+xhttp` nodes into the exact same panel, speed test, and multi-port workflow.
 - **Embedded Web Control Panel (`http://192.168.42.129:8090`)**:
-  - Per-device source-IP routing, bulk URI import (`vless` / `vmess` / `hysteria2` / `tuic` / `ss` / `trojan`), latency benchmarking, load-balancing groups, live Clash API monitor, and **one-click in-panel online upgrade** (with mandatory `SHA256SUMS.txt`, ARM64 ELF, and `sing-box check` verification).
+  - Per-device source-IP routing, bulk URI import (`vless` / `vmess` / `hysteria2` / `tuic` / `ss` / `trojan`), real-connection latency & exit-IP probing, live Clash API monitor, and **one-click in-panel online upgrade** (with mandatory `SHA256SUMS.txt`, ARM64 ELF, and `sing-box check` verification).
 - **Zero-Knowledge E2EE Cloud Sync (Cloudflare Workers + KV)**:
   - Dual-derivation `username + password` authentication, local gzip + AES-256-GCM encryption, multi-account & multi-device (`profile`) isolation (up to 15 snapshots each), and Admin invite-code management.
 - **24/7 Battery Protection & TWRP Disaster Recovery**:
