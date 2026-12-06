@@ -25,7 +25,7 @@ function toast(msg, isErr = false) {
 async function withLoading(msg, fn) {
   const overlay = document.getElementById('loadingOverlay');
   const textEl = document.getElementById('loadingText');
-  if (textEl) textEl.textContent = msg || '正在处理...';
+  if (textEl) textEl.textContent = msg || t('common.processing');
   if (overlay) overlay.classList.remove('hidden');
   try {
     return await fn();
@@ -36,7 +36,7 @@ async function withLoading(msg, fn) {
 
 async function api(url, opts) {
   const res = await fetch(url, opts);
-  const data = await res.json().catch(() => ({ ok: false, error: '无效 JSON 响应' }));
+  const data = await res.json().catch(() => ({ ok: false, error: t('common.invalid_json') }));
   if (!res.ok || data.ok === false) {
     throw new Error(data.error || ('HTTP ' + res.status));
   }
@@ -64,9 +64,9 @@ async function copyText(text, label) {
       document.body.removeChild(ta);
       if (!ok) throw new Error('execCommand copy failed');
     }
-    toast(`已复制${label ? ' ' + label : ''}: ${text}`);
+    toast(t('common.copied', { label: label ? ' ' + label : '', text }));
   } catch (e) {
-    toast('复制失败，请手动选中复制: ' + text, true);
+    toast(t('common.copy_failed', { text }), true);
   }
 }
 
@@ -94,7 +94,7 @@ document.addEventListener('change', e => syncElementTitle(e.target));
 
 function outboundOptions(selected) {
   return state.outbounds.map(o => {
-    const label = o.type === 'selector' ? '代理组' : o.type;
+    const label = o.type === 'selector' ? t('common.proxy_group') : o.type;
     return `<option value="${escapeHtml(o.tag)}" ${o.tag === selected ? 'selected' : ''}>${escapeHtml(o.tag)} (${escapeHtml(label)})</option>`;
   }).join('');
 }
@@ -136,31 +136,40 @@ async function refreshAll() {
     syncAllInputTitles();
   } catch (e) {
     document.getElementById('healthDot').className = 'dot err';
-    document.getElementById('subStatus').textContent = '连接失败: ' + e.message;
+    document.getElementById('subStatus').textContent = t('common.conn_failed', { msg: e.message });
     toast(e.message, true);
   }
 }
 
 function renderStatus() {
   const s = state.status;
+  if (!s) return;
   const dot = document.getElementById('healthDot');
   dot.className = 'dot ' + (s.sing_box_running ? 'ok' : 'err');
-  const portInfo = s.port_count > 0 ? ` · 多端口 ${s.port_count} 个` : '';
-  const grpInfo = s.group_count > 0 ? ` · 代理组 ${s.group_count} 个` : '';
-  const xrayInfo = s.xray_count > 0 ? ` · Xray ${s.xray_running ? '运行中' : '未运行'}(${s.xray_count})` : '';
+  const portInfo = s.port_count > 0 ? t('ov.sub_port', { n: s.port_count }) : '';
+  const grpInfo = s.group_count > 0 ? t('ov.sub_grp', { n: s.group_count }) : '';
+  const xrayInfo = s.xray_count > 0 ? t('ov.sub_xray', { st: s.xray_running ? t('ov.xray_running') : t('ov.xray_stopped'), n: s.xray_count }) : '';
   const wlanIPOnly = s.wlan_ip_only || (s.wlan_ip ? String(s.wlan_ip).split('/')[0] : '');
-  const wlanInfo = wlanIPOnly ? ` · S8 Wi-Fi IP: ${wlanIPOnly}` : '';
-  document.getElementById('subStatus').textContent = `节点 ${s.node_count} 个${grpInfo} · 规则 ${s.rule_count} 条${portInfo}${xrayInfo}${wlanInfo} · PID ${s.sing_box_pid || '-'}`;
-  document.getElementById('stSingBox').innerHTML = (s.sing_box_running ? `<span class="badge ok">sing-box (PID ${s.sing_box_pid})</span>` : `<span class="badge err">sing-box 未运行</span>`) +
-    (s.xray_count > 0 ? ` <span class="badge ${s.xray_running ? 'ok' : 'err'}">xray ${s.xray_running ? 'PID ' + s.xray_pid : '未运行'}</span>` : '');
+  const wlanInfo = wlanIPOnly ? t('ov.sub_wlan', { ip: wlanIPOnly }) : '';
+  document.getElementById('subStatus').textContent = t('ov.sub_status', {
+    nodes: s.node_count,
+    grp: grpInfo,
+    rules: s.rule_count,
+    port: portInfo,
+    xray: xrayInfo,
+    wlan: wlanInfo,
+    pid: s.sing_box_pid || '-'
+  });
+  document.getElementById('stSingBox').innerHTML = (s.sing_box_running ? `<span class="badge ok">sing-box (PID ${s.sing_box_pid})</span>` : `<span class="badge err">${escapeHtml(t('ov.singbox_stopped'))}</span>`) +
+    (s.xray_count > 0 ? ` <span class="badge ${s.xray_running ? 'ok' : 'err'}">xray ${s.xray_running ? 'PID ' + s.xray_pid : escapeHtml(t('ov.xray_stopped'))}</span>` : '');
   document.getElementById('stRndis').textContent = s.rndis_ip || '-';
   const wlanEl = document.getElementById('stWlan');
   if (wlanIPOnly) {
     const safeIP = escapeHtml(wlanIPOnly);
-    wlanEl.innerHTML = `<div class="ip-row"><span class="ip-highlight">${safeIP}</span><button type="button" class="btn secondary sm" onclick="copyText('${safeIP}', 'S8 Wi-Fi IP')">复制 IP</button></div>` +
-      `<span class="sub-meta" title="wlan0:9080 已转发到宿主机 192.168.42.252:9080，可将此 IP 填入客户机 sync-settings.json 的 companyGitLabIp">客户机 GitLab 转发: ${safeIP}:9080</span>`;
+    wlanEl.innerHTML = `<div class="ip-row"><span class="ip-highlight">${safeIP}</span><button type="button" class="btn secondary sm" onclick="copyText('${safeIP}', t('ov.wlan_label'))">${escapeHtml(t('ov.copy_ip'))}</button></div>` +
+      `<span class="sub-meta" title="${escapeHtml(t('ov.wlan_forward_title'))}">${escapeHtml(t('ov.wlan_forward', { ip: safeIP }))}</span>`;
   } else {
-    wlanEl.innerHTML = `<span class="badge warn">未连接 Wi-Fi</span>`;
+    wlanEl.innerHTML = `<span class="badge warn">${escapeHtml(t('ov.wlan_disconnected'))}</span>`;
   }
   document.getElementById('stFinal').textContent = s.final_outbound || '-';
   const verBadge = document.getElementById('panelVerBadge');
@@ -175,32 +184,32 @@ function renderStatus() {
     } else {
       const ma = (b.current_ma > 0 ? '+' : '') + b.current_ma + 'mA';
       const capCls = (b.capacity <= 20 || b.temp_c >= 42) ? 'err' : (b.current_ma < 0 ? 'warn' : 'ok');
-      const protBadge = b.store_mode ? '<span class="badge ok">60-70%保护</span>' : '<span class="badge warn">未开保护</span>';
-      const healthStr = b.health_pct ? (' · 健康' + b.health_pct + '%') : '';
+      const protBadge = b.store_mode ? `<span class="badge ok">${escapeHtml(t('ov.bat_protect_on'))}</span>` : `<span class="badge warn">${escapeHtml(t('ov.bat_protect_off'))}</span>`;
+      const healthStr = b.health_pct ? t('ov.bat_health', { pct: b.health_pct }) : '';
       const batStatus = formatBatteryStatus(b.status);
-      bEl.innerHTML = `<span class="badge ${capCls}">${b.capacity}% · ${b.temp_c.toFixed(1)}℃</span> ${protBadge}<span class="sub-meta">${escapeHtml(batStatus)} · ${ma} · ${b.voltage_mv}mV${healthStr}</span>`;
+      bEl.innerHTML = `<span class="badge ${capCls}">${b.capacity}% · ${b.temp_c.toFixed(1)}℃</span> ${protBadge}<span class="sub-meta">${escapeHtml(batStatus)} · ${ma} · ${b.voltage_mv}mV${escapeHtml(healthStr)}</span>`;
     }
   }
 }
 
 function formatBatteryStatus(st) {
   const map = {
-    'Charging': '充电中',
-    'Discharging': '放电中',
-    'Full': '已充满',
-    'Not charging': '暂停充电',
-    'Unknown': '未知'
+    'Charging': t('ov.bat_charging'),
+    'Discharging': t('ov.bat_discharging'),
+    'Full': t('ov.bat_full'),
+    'Not charging': t('ov.bat_not_charging'),
+    'Unknown': t('ov.bat_unknown')
   };
-  return map[st] || (st ? st : '未知');
+  return map[st] || (st ? st : t('ov.bat_unknown'));
 }
 
 function formatDevState(st) {
-  if (st === 'REACHABLE' || st === 'DELAY' || st === 'PROBE') return '<span class="badge ok">在线</span>';
-  if (st === 'STALE' || st === 'ARP' || st === 'DHCP') return '<span class="badge warn">已接入 (空闲)</span>';
-  if (st === 'CONFIGURED') return '<span class="badge">已配置 (未上线)</span>';
-  if (st === 'PERMANENT' || st === 'NOARP') return '<span class="badge ok">静态永久</span>';
-  if (st === 'FAILED' || st === 'INCOMPLETE') return '<span class="badge err">未响应</span>';
-  return `<span class="badge" title="${escapeHtml(st || '')}">离线</span>`;
+  if (st === 'REACHABLE' || st === 'DELAY' || st === 'PROBE') return `<span class="badge ok">${escapeHtml(t('ov.st_online'))}</span>`;
+  if (st === 'STALE' || st === 'ARP' || st === 'DHCP') return `<span class="badge warn">${escapeHtml(t('ov.st_idle'))}</span>`;
+  if (st === 'CONFIGURED') return `<span class="badge">${escapeHtml(t('ov.st_configured'))}</span>`;
+  if (st === 'PERMANENT' || st === 'NOARP') return `<span class="badge ok">${escapeHtml(t('ov.st_static'))}</span>`;
+  if (st === 'FAILED' || st === 'INCOMPLETE') return `<span class="badge err">${escapeHtml(t('ov.st_failed'))}</span>`;
+  return `<span class="badge" title="${escapeHtml(st || '')}">${escapeHtml(t('ov.st_offline'))}</span>`;
 }
 
 function renderDevices() {
@@ -209,15 +218,15 @@ function renderDevices() {
   const devs = st.devices || [];
   const localOb = st.local_outbound || 'direct';
   const localDirect = localOb === 'direct';
-  const localBadge = localDirect ? `<span class="badge warn">直连 (direct)</span>` : `<span class="badge ok">● ${escapeHtml(localOb)}</span>`;
-  const localConnMeta = state.localConnCount > 0 ? `<span class="sub-meta">${state.localConnCount} 个活跃连接</span>` : `<span class="sub-meta">当前无活跃连接</span>`;
+  const localBadge = localDirect ? `<span class="badge warn">${escapeHtml(t('common.direct_badge'))}</span>` : `<span class="badge ok">● ${escapeHtml(localOb)}</span>`;
+  const localConnMeta = state.localConnCount > 0 ? `<span class="sub-meta">${escapeHtml(t('ov.dev_conns', { n: state.localConnCount }))}</span>` : `<span class="sub-meta">${escapeHtml(t('ov.dev_no_conns'))}</span>`;
   const localRow = `
     <tr>
-      <td><code>S8 本机</code><span class="sub-meta">桌面应用 (uid ≥ 10000)</span></td>
-      <td><span>S8 手机自身网络</span><span class="sub-meta">已跳过 YOYO / PCAPdroid</span></td>
+      <td><code>${escapeHtml(t('ov.local_tag'))}</code><span class="sub-meta">${escapeHtml(t('ov.local_sub'))}</span></td>
+      <td><span>${escapeHtml(t('ov.local_name'))}</span><span class="sub-meta">${escapeHtml(t('ov.local_bypass'))}</span></td>
       <td>
-        ${st.sing_box_running ? '<span class="badge ok">守护中</span>' : '<span class="badge err">未运行</span>'}
-        <span class="sub-meta">${escapeHtml(st.wlan_ip || '移动网络 / WLAN')}</span>
+        ${st.sing_box_running ? `<span class="badge ok">${escapeHtml(t('ov.local_guard'))}</span>` : `<span class="badge err">${escapeHtml(t('ov.local_stopped'))}</span>`}
+        <span class="sub-meta">${escapeHtml(st.wlan_ip || t('ov.local_net_fallback'))}</span>
       </td>
       <td>
         ${localBadge}
@@ -227,25 +236,25 @@ function renderDevices() {
         <select id="local-ob-sel" onchange="onLocalSelectChange('${escapeHtml(localOb)}')">${outboundOptions(localOb)}</select>
       </td>
       <td>
-        <button id="local-ob-btn" class="btn secondary sm" onclick="assignLocal()">保存生效</button>
+        <button id="local-ob-btn" class="btn secondary sm" onclick="assignLocal()">${escapeHtml(t('common.save_apply'))}</button>
       </td>
     </tr>
   `;
   if (!devs.length) {
-    tb.innerHTML = localRow + '<tr><td colspan="6" class="hint">暂无检测到的 RNDIS 接入设备</td></tr>';
+    tb.innerHTML = localRow + `<tr><td colspan="6" class="hint">${escapeHtml(t('ov.dev_empty'))}</td></tr>`;
     return;
   }
   tb.innerHTML = localRow + devs.map((d, idx) => {
     const cnt = state.connByIP[d.ip] || 0;
     const isDirect = d.outbound === 'direct';
-    const obBadge = isDirect ? `<span class="badge warn">直连 (direct)</span>` : `<span class="badge ok">● ${escapeHtml(d.outbound)}</span>`;
-    const connMeta = cnt > 0 ? `<span class="sub-meta">${cnt} 个活跃连接</span>` : `<span class="sub-meta">当前无活跃连接</span>`;
+    const obBadge = isDirect ? `<span class="badge warn">${escapeHtml(t('common.direct_badge'))}</span>` : `<span class="badge ok">● ${escapeHtml(d.outbound)}</span>`;
+    const connMeta = cnt > 0 ? `<span class="sub-meta">${escapeHtml(t('ov.dev_conns', { n: cnt }))}</span>` : `<span class="sub-meta">${escapeHtml(t('ov.dev_no_conns'))}</span>`;
     return `
     <tr>
       <td><code>${escapeHtml(d.ip)}</code></td>
       <td>
-        <input id="alias-${idx}" value="${escapeHtml(d.alias || d.hostname || '')}" placeholder="输入备注" style="width:140px" />
-        <button class="btn secondary sm" onclick="saveAlias('${escapeHtml(d.ip)}', ${idx})">存备注</button>
+        <input id="alias-${idx}" value="${escapeHtml(d.alias || d.hostname || '')}" placeholder="${escapeHtml(t('ov.dev_alias_ph'))}" style="width:140px" />
+        <button class="btn secondary sm" onclick="saveAlias('${escapeHtml(d.ip)}', ${idx})">${escapeHtml(t('ov.dev_save_alias'))}</button>
       </td>
       <td>
         ${formatDevState(d.state)}
@@ -259,7 +268,7 @@ function renderDevices() {
         <select id="dev-ob-${idx}" onchange="onDevSelectChange('${escapeHtml(d.outbound)}', ${idx})">${outboundOptions(d.outbound)}</select>
       </td>
       <td>
-        <button id="dev-btn-${idx}" class="btn secondary sm" onclick="assignDevice('${escapeHtml(d.ip)}', ${idx})">保存生效</button>
+        <button id="dev-btn-${idx}" class="btn secondary sm" onclick="assignDevice('${escapeHtml(d.ip)}', ${idx})">${escapeHtml(t('common.save_apply'))}</button>
       </td>
     </tr>
   `;
@@ -272,21 +281,21 @@ function onLocalSelectChange(currentOb) {
   if (!sel || !btn) return;
   if (sel.value !== currentOb) {
     btn.className = 'btn sm';
-    btn.textContent = '保存生效 *';
+    btn.textContent = t('common.save_apply_dirty');
   } else {
     btn.className = 'btn secondary sm';
-    btn.textContent = '保存生效';
+    btn.textContent = t('common.save_apply');
   }
 }
 
 async function assignLocal() {
   try {
     const outbound = document.getElementById('local-ob-sel').value;
-    await withLoading(`正在切换 S8 本机出口至 ${outbound}...`, async () => {
+    await withLoading(t('ov.toast_local_loading', { ob: outbound }), async () => {
       await api('/api/local/assign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ outbound }) });
       await refreshAll();
     });
-    toast(`已将 S8 本机桌面网络分配至 ${outbound}`);
+    toast(t('ov.toast_local_ok', { ob: outbound }));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -296,10 +305,10 @@ function onDevSelectChange(currentOb, idx) {
   if (!sel || !btn) return;
   if (sel.value !== currentOb) {
     btn.className = 'btn sm';
-    btn.textContent = '保存生效 *';
+    btn.textContent = t('common.save_apply_dirty');
   } else {
     btn.className = 'btn secondary sm';
-    btn.textContent = '保存生效';
+    btn.textContent = t('common.save_apply');
   }
 }
 
@@ -307,7 +316,7 @@ async function saveAlias(ip, idx) {
   try {
     const alias = document.getElementById('alias-' + idx).value;
     await api('/api/devices/alias', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip, alias }) });
-    toast('已保存设备备注');
+    toast(t('ov.toast_alias_ok'));
     refreshAll();
   } catch (e) { toast(e.message, true); }
 }
@@ -315,17 +324,17 @@ async function saveAlias(ip, idx) {
 async function assignDevice(ip, idx) {
   try {
     const outbound = document.getElementById('dev-ob-' + idx).value;
-    await withLoading(`正在应用 ${ip} → ${outbound}...`, async () => {
+    await withLoading(t('ov.toast_assign_loading', { ip, ob: outbound }), async () => {
       await api('/api/devices/assign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip, outbound }) });
       await refreshAll();
     });
-    toast(`已将 ${ip} 分配至 ${outbound}`);
+    toast(t('ov.toast_assign_ok', { ip, ob: outbound }));
   } catch (e) { toast(e.message, true); }
 }
 
 function copyAddr(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => toast('已复制 ' + text)).catch(() => fallbackCopy(text));
+    navigator.clipboard.writeText(text).then(() => toast(t('common.copied', { label: '', text }))).catch(() => fallbackCopy(text));
     return;
   }
   fallbackCopy(text);
@@ -338,21 +347,21 @@ function fallbackCopy(text) {
   ta.style.left = '-9999px';
   document.body.appendChild(ta);
   ta.select();
-  try { document.execCommand('copy'); toast('已复制 ' + text); } catch (e) { toast('复制失败: ' + text, true); }
+  try { document.execCommand('copy'); toast(t('common.copied', { label: '', text })); } catch (e) { toast(t('common.copy_failed', { text }), true); }
   document.body.removeChild(ta);
 }
 
 function renderProbeHtml(res) {
   if (!res || (!res.ok && !res.error && !res.tested_at)) {
-    return '<span class="hint">未测试</span>';
+    return `<span class="hint">${escapeHtml(t('nodes.untested'))}</span>`;
   }
-  const tsLine = res.tested_at ? `\n测试时间: ${res.tested_at}` : '';
+  const tsLine = res.tested_at ? t('nodes.probe_time', { ts: res.tested_at }) : '';
   const tsMeta = res.tested_at ? `<span class="sub-meta">${escapeHtml(res.tested_at)}</span>` : '';
   if (res.ok) {
     const txt = `${res.latency_ms} ms · ${res.exit_ip}`;
     return `<span class="badge ok ellipsis ellipsis-probe" title="${escapeHtml(txt + tsLine)}">${escapeHtml(txt)}</span>${tsMeta}`;
   }
-  const errTxt = `失败: ${res.error || '探测失败'}`;
+  const errTxt = t('nodes.probe_fail', { err: res.error || t('nodes.probe_fail_default') });
   return `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(errTxt + tsLine)}">${escapeHtml(errTxt)}</span>${tsMeta}`;
 }
 
@@ -363,28 +372,28 @@ function renderNodes() {
     const xinfo = state.xrayNodes[o.tag];
     const grpIdx = o.type === 'selector' ? (state.groups || []).findIndex(g => g.tag === o.tag) : -1;
     const grp = grpIdx >= 0 ? state.groups[grpIdx] : null;
-    const proto = xinfo && xinfo.protocol ? xinfo.protocol : (o.type === 'selector' ? '代理组' : o.type);
+    const proto = xinfo && xinfo.protocol ? xinfo.protocol : (o.type === 'selector' ? t('common.proxy_group') : o.type);
     let addr = xinfo && xinfo.server ? `${xinfo.server}:${xinfo.port || ''}` : (o.server ? `${o.server}:${o.server_port || ''}` : '-');
     if (o.type === 'selector') {
       const cur = grp ? (grp.effective_current || grp.current || '-') : (o.default || '-');
       const cnt = grp ? (grp.members || []).length : (Array.isArray(o.outbounds) ? o.outbounds.length : 0);
-      addr = `当前: ${cur} (${cnt}成员)`;
+      addr = t('nodes.grp_addr', { cur, cnt });
     }
     const locked = o.type === 'direct' || o.type === 'block' || o.type === 'selector' || o.type === 'urltest';
     const allowPort = o.type !== 'block' && o.type !== 'urltest';
     const port = state.ports[o.tag] || 0;
     const portHtml = !allowPort ? '<span class="hint">-</span>' : `
       <div style="display:flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap">
-        <input id="node-port-${idx}" type="number" min="0" max="65535" value="${port > 0 ? port : ''}" placeholder="未分配" style="width:76px" />
-        <button class="btn secondary sm" onclick="saveNodePort('${escapeHtml(o.tag)}', ${idx})">设端口</button>
-        ${port > 0 ? `<button class="btn secondary sm" onclick="copyAddr('${hostIP}:${port}')">复制 ${port}</button>` : ''}
+        <input id="node-port-${idx}" type="number" min="0" max="65535" value="${port > 0 ? port : ''}" placeholder="${escapeHtml(t('nodes.port_ph'))}" style="width:76px" />
+        <button class="btn secondary sm" onclick="saveNodePort('${escapeHtml(o.tag)}', ${idx})">${escapeHtml(t('nodes.set_port'))}</button>
+        ${port > 0 ? `<button class="btn secondary sm" onclick="copyAddr('${hostIP}:${port}')">${escapeHtml(t('nodes.copy_port', { port }))}</button>` : ''}
       </div>
       ${port > 0 ? `<span class="sub-meta">Socks5/HTTP: ${hostIP}:${port}</span>` : ''}
     `;
     const probeHtml = allowPort ? renderProbeHtml(state.testResults[o.tag]) : '<span class="hint">-</span>';
     const editBtn = grpIdx >= 0
-      ? `<button class="btn secondary sm" onclick="openGroupModal(${grpIdx})">编辑</button>`
-      : `<button class="btn secondary sm" onclick="openNodeEditor(${idx})">编辑</button>`;
+      ? `<button class="btn secondary sm" onclick="openGroupModal(${grpIdx})">${escapeHtml(t('common.edit'))}</button>`
+      : `<button class="btn secondary sm" onclick="openNodeEditor(${idx})">${escapeHtml(t('common.edit'))}</button>`;
     return `
       <tr>
         <td><b class="ellipsis ellipsis-tag" title="${escapeHtml(o.tag)}">${escapeHtml(o.tag)}</b></td>
@@ -393,9 +402,9 @@ function renderNodes() {
         <td>${portHtml}</td>
         <td id="probe-${idx}">${probeHtml}</td>
         <td class="actions-nowrap">
-          ${allowPort ? `<button class="btn sm" onclick="testNode('${escapeHtml(o.tag)}', ${idx})">测速</button>` : ''}
+          ${allowPort ? `<button class="btn sm" onclick="testNode('${escapeHtml(o.tag)}', ${idx})">${escapeHtml(t('nodes.test_btn'))}</button>` : ''}
           ${editBtn}
-          ${locked ? '' : `<button class="btn danger sm" onclick="deleteNode('${escapeHtml(o.tag)}')">删除</button>`}
+          ${locked ? '' : `<button class="btn danger sm" onclick="deleteNode('${escapeHtml(o.tag)}')">${escapeHtml(t('common.delete'))}</button>`}
         </td>
       </tr>
     `;
@@ -407,33 +416,33 @@ async function saveNodePort(tag, idx) {
     const raw = (document.getElementById('node-port-' + idx).value || '').trim();
     const prevPort = state.ports[tag] || 0;
     if (raw === '' && prevPort === 0) {
-      const res = await withLoading(`正在为 ${tag} 分配可用端口并重载网关...`, async () => {
+      const res = await withLoading(t('nodes.port_auto_loading', { tag }), async () => {
         const r = await api('/api/nodes/port', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag, auto: true }) });
         await refreshAll();
         return r;
       });
-      toast(`已为 ${tag} 绑定端口 ${res.port || ''}`);
+      toast(t('nodes.port_auto_ok', { tag, port: res.port || '' }));
       return;
     }
     const port = raw === '' ? 0 : parseInt(raw, 10);
     if (isNaN(port) || port < 0 || port > 65535) {
-      throw new Error('端口必须是 0 或 1024-65535');
+      throw new Error(t('nodes.port_invalid'));
     }
-    await withLoading('正在同步节点端口并重载网关...', async () => {
+    await withLoading(t('nodes.port_sync_loading'), async () => {
       await api('/api/nodes/port', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag, port }) });
       await refreshAll();
     });
-    toast(port > 0 ? `已将 ${tag} 绑定端口 ${port}` : `已关闭 ${tag} 独立端口`);
+    toast(port > 0 ? t('nodes.port_bound', { tag, port }) : t('nodes.port_unbound', { tag }));
   } catch (e) { toast(e.message, true); }
 }
 
 async function autoAssignPorts() {
   try {
-    await withLoading('正在自动分配端口并重载网关...', async () => {
+    await withLoading(t('nodes.auto_all_loading'), async () => {
       await api('/api/nodes/auto-ports', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base_port: 20001, reassign_all: false }) });
       await refreshAll();
     });
-    toast('已自动为未分配节点绑定独立端口');
+    toast(t('nodes.auto_all_ok'));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -447,7 +456,7 @@ async function testAllNodes() {
 
 async function testNode(tag, idx) {
   const cell = document.getElementById('probe-' + idx);
-  cell.innerHTML = '<span class="hint">测试中...</span>';
+  cell.innerHTML = `<span class="hint">${escapeHtml(t('nodes.testing'))}</span>`;
   try {
     const res = await fetch('/api/nodes/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag }) }).then(r => r.json());
     state.testResults[tag] = res;
@@ -458,13 +467,13 @@ async function testNode(tag, idx) {
 }
 
 async function deleteNode(tag) {
-  if (!confirm(`确定删除节点「${tag}」？引用该节点的规则会自动切回备用出口。`)) return;
+  if (!confirm(t('nodes.del_confirm', { tag }))) return;
   try {
-    await withLoading(`正在删除节点「${tag}」并刷新配置...`, async () => {
+    await withLoading(t('nodes.del_loading', { tag }), async () => {
       await api('/api/nodes/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag }) });
       await refreshAll();
     });
-    toast(`已删除节点 ${tag}`);
+    toast(t('nodes.del_ok', { tag }));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -473,7 +482,7 @@ function renderRules() {
   finalSel.innerHTML = outboundOptions(state.finalOutbound);
   const topBtn = document.getElementById('saveRulesBtn');
   if (topBtn) {
-    topBtn.textContent = '保存并应用规则';
+    topBtn.textContent = t('rules.save_btn');
   }
   const tb = document.getElementById('rulesBody');
   tb.innerHTML = state.rules.map((r, idx) => {
@@ -483,33 +492,33 @@ function renderRules() {
     const isRS  = !isDom && !isDst && Array.isArray(r.rule_set) && r.rule_set.length > 0 && (!r.source_ip_cidr || !r.source_ip_cidr.length);
     const rType = isDom ? 'domain' : (isDst ? 'dst' : (isRS ? 'ruleset' : 'src'));
     const vals = isDom ? r.domain_suffix : (isDst ? r.ip_cidr : (isRS ? r.rule_set : (r.source_ip_cidr || [])));
-    const ph = isDom ? '例如 example.com 或 *.example.com' : (isDst ? '例如 198.51.100.15/32' : (isRS ? '例如 geoip-cn' : '例如 192.168.42.252/32'));
+    const ph = isDom ? t('rules.ph_domain') : (isDst ? t('rules.ph_dst') : (isRS ? t('rules.ph_ruleset') : t('rules.ph_src')));
     const isDirty = !!r._dirty;
     return `
     <tr class="${enabled ? '' : 'rule-disabled'}">
       <td>#${idx + 1}</td>
       <td>
-        <label class="switch" title="${enabled ? '点击停用此规则' : '点击启用此规则'}">
+        <label class="switch" title="${escapeHtml(enabled ? t('rules.toggle_off') : t('rules.toggle_on'))}">
           <input type="checkbox" data-rule-enabled="${idx}" ${enabled ? 'checked' : ''} onchange="onRuleToggle(${idx})" />
           <span class="slider"></span>
         </label>
       </td>
-      <td><input data-rule-note="${idx}" value="${escapeHtml(r.note || '')}" placeholder="输入备注" oninput="markRulesDirty(${idx})" style="width:140px" /></td>
+      <td><input data-rule-note="${idx}" value="${escapeHtml(r.note || '')}" placeholder="${escapeHtml(t('rules.note_ph'))}" oninput="markRulesDirty(${idx})" style="width:140px" /></td>
       <td>
         <select data-rule-type="${idx}" onchange="markRulesDirty(${idx})">
-          <option value="domain" ${rType === 'domain' ? 'selected' : ''}>域名后缀 (domain_suffix)</option>
-          <option value="dst" ${rType === 'dst' ? 'selected' : ''}>目标 IP (ip_cidr)</option>
-          <option value="ruleset" ${rType === 'ruleset' ? 'selected' : ''}>规则集 (rule_set)</option>
-          <option value="src" ${rType === 'src' ? 'selected' : ''}>源 IP (source_ip_cidr)</option>
+          <option value="domain" ${rType === 'domain' ? 'selected' : ''}>${escapeHtml(t('rules.opt_domain'))}</option>
+          <option value="dst" ${rType === 'dst' ? 'selected' : ''}>${escapeHtml(t('rules.opt_dst'))}</option>
+          <option value="ruleset" ${rType === 'ruleset' ? 'selected' : ''}>${escapeHtml(t('rules.opt_ruleset'))}</option>
+          <option value="src" ${rType === 'src' ? 'selected' : ''}>${escapeHtml(t('rules.opt_src'))}</option>
         </select>
       </td>
-      <td><input data-rule-cidr="${idx}" value="${escapeHtml(vals.join(', '))}" placeholder="${ph}" oninput="markRulesDirty(${idx})" style="width:100%" /></td>
+      <td><input data-rule-cidr="${idx}" value="${escapeHtml(vals.join(', '))}" placeholder="${escapeHtml(ph)}" oninput="markRulesDirty(${idx})" style="width:100%" /></td>
       <td><select data-rule-ob="${idx}" onchange="markRulesDirty(${idx})">${outboundOptions(r.outbound)}</select></td>
       <td class="actions">
-        <button id="rule-save-${idx}" class="btn ${isDirty ? '' : 'secondary '}sm" onclick="saveRules()">${isDirty ? '保存 *' : '保存'}</button>
-        <button class="btn secondary sm" onclick="moveRule(${idx}, -1)">上移</button>
-        <button class="btn secondary sm" onclick="moveRule(${idx}, 1)">下移</button>
-        <button class="btn danger sm" onclick="removeRule(${idx})">删除</button>
+        <button id="rule-save-${idx}" class="btn ${isDirty ? '' : 'secondary '}sm" onclick="saveRules()">${escapeHtml(isDirty ? t('common.save_dirty') : t('common.save'))}</button>
+        <button class="btn secondary sm" onclick="moveRule(${idx}, -1)">${escapeHtml(t('rules.move_up'))}</button>
+        <button class="btn secondary sm" onclick="moveRule(${idx}, 1)">${escapeHtml(t('rules.move_down'))}</button>
+        <button class="btn danger sm" onclick="removeRule(${idx})">${escapeHtml(t('common.delete'))}</button>
       </td>
     </tr>
   `;
@@ -523,11 +532,11 @@ function markRulesDirty(idx) {
   const rowBtn = document.getElementById('rule-save-' + idx);
   if (rowBtn) {
     rowBtn.className = 'btn sm';
-    rowBtn.textContent = '保存 *';
+    rowBtn.textContent = t('common.save_dirty');
   }
   const topBtn = document.getElementById('saveRulesBtn');
   if (topBtn) {
-    topBtn.textContent = '保存并应用规则 *';
+    topBtn.textContent = t('rules.save_btn_dirty');
   }
 }
 
@@ -565,7 +574,7 @@ async function onRuleToggle(idx) {
   });
   if (hasBlank) {
     renderRules();
-    toast('已切换开关，请填完空白规则后点击「保存」');
+    toast(t('rules.toggle_blank_toast'));
     return;
   }
   await saveRules();
@@ -578,7 +587,7 @@ function addRuleRow(kind) {
   } else if (kind === 'dst') {
     state.rules.unshift({ ip_cidr: [''], outbound: 'direct', enabled: true, note: '', _dirty: true });
   } else if (kind === 'ruleset') {
-    const newRow = { rule_set: ['geoip-cn'], outbound: 'direct', enabled: true, note: '中国大陆IP直连(geoip-cn)', _dirty: true };
+    const newRow = { rule_set: ['geoip-cn'], outbound: 'direct', enabled: true, note: t('rules.geoip_note'), _dirty: true };
     const srcIdx = state.rules.findIndex(r => Array.isArray(r.source_ip_cidr) && r.source_ip_cidr.length > 0);
     if (srcIdx >= 0) {
       state.rules.splice(srcIdx, 0, newRow);
@@ -592,7 +601,7 @@ function addRuleRow(kind) {
   syncAllInputTitles();
   const topBtn = document.getElementById('saveRulesBtn');
   if (topBtn) {
-    topBtn.textContent = '保存并应用规则 *';
+    topBtn.textContent = t('rules.save_btn_dirty');
   }
 }
 
@@ -627,7 +636,7 @@ async function saveRules() {
       if (r.source_ip_cidr) copy.source_ip_cidr = r.source_ip_cidr;
       return copy;
     });
-    await withLoading('正在校验并应用分流规则...', async () => {
+    await withLoading(t('rules.save_loading'), async () => {
       await api('/api/rules/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -635,7 +644,7 @@ async function saveRules() {
       });
       await refreshAll();
     });
-    toast('分流规则校验通过并已生效');
+    toast(t('rules.save_ok'));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -650,7 +659,7 @@ async function submitImport() {
     const replace = document.getElementById('importReplace').checked;
     const autoPortEl = document.getElementById('importAutoPort');
     const auto_port = autoPortEl ? autoPortEl.checked : false;
-    const res = await withLoading('正在导入节点并重载网关...', async () => {
+    const res = await withLoading(t('nodes.import_loading'), async () => {
       const r = await api('/api/nodes/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -660,13 +669,13 @@ async function submitImport() {
       await refreshAll();
       return r;
     });
-    toast(`成功导入 ${res.imported.length} 个节点`);
+    toast(t('nodes.import_ok', { n: res.imported.length }));
   } catch (e) { toast(e.message, true); }
 }
 
 function openNodeEditor(idx) {
   editingReplace = idx !== null;
-  document.getElementById('nodeModalTitle').textContent = editingReplace ? '编辑节点 JSON' : '新建节点 JSON';
+  document.getElementById('nodeModalTitle').textContent = editingReplace ? t('nodes.json_edit_title') : t('nodes.json_new_title');
   const obj = editingReplace ? state.outbounds[idx] : {
     type: 'vless', tag: 'New-Node', server: '1.2.3.4', server_port: 443, uuid: ''
   };
@@ -677,7 +686,7 @@ function openNodeEditor(idx) {
 async function submitNodeJson() {
   try {
     const outbound = JSON.parse(document.getElementById('nodeJsonText').value);
-    await withLoading('正在校验并保存节点...', async () => {
+    await withLoading(t('nodes.json_save_loading'), async () => {
       await api('/api/nodes/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -686,7 +695,7 @@ async function submitNodeJson() {
       closeModals();
       await refreshAll();
     });
-    toast('节点已校验并应用');
+    toast(t('nodes.json_save_ok'));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -707,7 +716,7 @@ async function submitDeviceModal() {
     }
     await api('/api/devices/assign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip, outbound }) });
     closeModals();
-    toast(`已分配 ${ip} → ${outbound}`);
+    toast(t('mod.dev_assigned', { ip, ob: outbound }));
     refreshAll();
   } catch (e) { toast(e.message, true); }
 }
@@ -724,35 +733,43 @@ function fmtBytes(n) {
   return n.toFixed(1) + ' ' + u[i];
 }
 
+let lastClashData = null;
+
+function renderClashConnections(data) {
+  if (!data) return;
+  document.getElementById('clashTraffic').textContent = t('live.traffic', { up: fmtBytes(data.uploadTotal), down: fmtBytes(data.downloadTotal) });
+  const conns = data.connections || [];
+  const tb = document.getElementById('connBody');
+  if (!conns.length) {
+    tb.innerHTML = `<tr><td colspan="5" class="hint">${escapeHtml(t('live.no_conns'))}</td></tr>`;
+    return;
+  }
+  tb.innerHTML = conns.slice(0, 60).map(c => {
+    const m = c.metadata || {};
+    const dst = m.host ? `${m.host}:${m.destinationPort}` : `${m.destinationIP}:${m.destinationPort}`;
+    return `<tr>
+      <td><code>${escapeHtml(m.sourceIP)}:${escapeHtml(m.sourcePort)}</code></td>
+      <td><code class="ellipsis" title="${escapeHtml(dst)}">${escapeHtml(dst)}</code></td>
+      <td><span class="badge ok ellipsis" title="${escapeHtml((c.chains || []).join(' → '))}">${escapeHtml((c.chains || []).join(' → '))}</span></td>
+      <td><small class="ellipsis" title="${escapeHtml(c.rule || '')}">${escapeHtml(c.rule || '')}</small></td>
+      <td><small>${fmtBytes(c.upload)} / ${fmtBytes(c.download)}</small></td>
+    </tr>`;
+  }).join('');
+}
+
 async function loadClashConnections() {
   try {
     const data = await fetch('/api/clash/connections').then(r => r.json());
-    document.getElementById('clashTraffic').textContent = `总上行 ${fmtBytes(data.uploadTotal)} / 总下行 ${fmtBytes(data.downloadTotal)}`;
-    const conns = data.connections || [];
-    const tb = document.getElementById('connBody');
-    if (!conns.length) {
-      tb.innerHTML = '<tr><td colspan="5" class="hint">当前无活跃代理连接</td></tr>';
-      return;
-    }
-    tb.innerHTML = conns.slice(0, 60).map(c => {
-      const m = c.metadata || {};
-      const dst = m.host ? `${m.host}:${m.destinationPort}` : `${m.destinationIP}:${m.destinationPort}`;
-      return `<tr>
-        <td><code>${escapeHtml(m.sourceIP)}:${escapeHtml(m.sourcePort)}</code></td>
-        <td><code class="ellipsis" title="${escapeHtml(dst)}">${escapeHtml(dst)}</code></td>
-        <td><span class="badge ok ellipsis" title="${escapeHtml((c.chains || []).join(' → '))}">${escapeHtml((c.chains || []).join(' → '))}</span></td>
-        <td><small class="ellipsis" title="${escapeHtml(c.rule || '')}">${escapeHtml(c.rule || '')}</small></td>
-        <td><small>${fmtBytes(c.upload)} / ${fmtBytes(c.download)}</small></td>
-      </tr>`;
-    }).join('');
+    lastClashData = data;
+    renderClashConnections(data);
   } catch (e) {
-    document.getElementById('connBody').innerHTML = `<tr><td colspan="5" class="hint">Clash API 暂不可用: ${escapeHtml(e.message)}</td></tr>`;
+    document.getElementById('connBody').innerHTML = `<tr><td colspan="5" class="hint">${escapeHtml(t('live.clash_err', { msg: e.message }))}</td></tr>`;
   }
 }
 
 async function closeAllConnections() {
   await fetch('/api/clash/connections', { method: 'DELETE' });
-  toast('已断开全部活跃连接');
+  toast(t('live.closed_toast'));
   loadClashConnections();
 }
 
@@ -760,16 +777,13 @@ async function loadLogs() {
   try {
     const res = await api('/api/logs');
     const el = document.getElementById('logView');
-    el.textContent = res.log || '(暂无日志)';
+    el.textContent = res.log || t('live.no_log');
     el.scrollTop = el.scrollHeight;
   } catch (e) { toast(e.message, true); }
 }
 
 function fmtRelTime(isoStr) {
-  if (!isoStr) return '-';
-  const d = new Date(isoStr);
-  if (isNaN(d.getTime())) return isoStr;
-  return d.toLocaleTimeString('zh-CN', { hour12: false });
+  return I18N.fmtLocaleTime(isoStr);
 }
 
 async function loadGroups() {
@@ -785,76 +799,76 @@ function renderGroups() {
   const wrap = document.getElementById('groupsList');
   if (!wrap) return;
   if (!state.groups || !state.groups.length) {
-    wrap.innerHTML = '<p class="hint">尚未创建代理组。点击右上角「+ 新建代理组」，把多个备用节点放入同一个组并绑定到设备即可实现自动健康评估与无感热切换。</p>';
+    wrap.innerHTML = `<p class="hint">${escapeHtml(t('grp.empty'))}</p>`;
     return;
   }
   wrap.innerHTML = state.groups.map((g, gi) => {
-    const stLabel = g.strategy === 'latency' ? '低延迟优先' : '粘性稳态优先';
-    const enBadge = g.enabled !== false ? '<span class="badge ok">自动评估中</span>' : '<span class="badge warn">已暂停自动评估</span>';
+    const stLabel = g.strategy === 'latency' ? t('grp.strategy_latency') : t('grp.strategy_stable');
+    const enBadge = g.enabled !== false ? `<span class="badge ok">${escapeHtml(t('grp.auto_on'))}</span>` : `<span class="badge warn">${escapeHtml(t('grp.auto_off'))}</span>`;
     const cur = g.effective_current || g.current || '-';
-    const evalMeta = g.last_eval_at ? `上次探测 ${fmtRelTime(g.last_eval_at)}` : '等待首次探测';
-    const swMeta = g.last_switch_reason ? ` · 最近切换 (${fmtRelTime(g.last_switch_at)}): ${escapeHtml(g.last_switch_reason)}` : '';
+    const evalMeta = g.last_eval_at ? t('grp.last_eval', { ts: fmtRelTime(g.last_eval_at) }) : t('grp.wait_eval');
+    const swMeta = g.last_switch_reason ? t('grp.last_sw', { ts: fmtRelTime(g.last_switch_at), reason: escapeHtml(g.last_switch_reason) }) : '';
     const rows = (g.members_metrics || []).map(m => {
       const isCur = m.tag === cur;
-      let statusHtml = '<span class="badge">待探测</span>';
+      let statusHtml = `<span class="badge">${escapeHtml(t('grp.st_pending'))}</span>`;
       if (m.sample_count > 0) {
         if (m.score <= 0 || m.consec_fails >= (g.fail_threshold || 2)) {
-          statusHtml = `<span class="badge err" title="${escapeHtml(m.last_error || '')}">异常 (${m.consec_fails}连败)</span>`;
+          statusHtml = `<span class="badge err" title="${escapeHtml(m.last_error || '')}">${escapeHtml(t('grp.st_err', { n: m.consec_fails }))}</span>`;
         } else if (!m.last_ok) {
-          statusHtml = `<span class="badge warn" title="${escapeHtml(m.last_error || '')}">抖动</span>`;
+          statusHtml = `<span class="badge warn" title="${escapeHtml(m.last_error || '')}">${escapeHtml(t('grp.st_flaky'))}</span>`;
         } else {
-          statusHtml = '<span class="badge ok">健康</span>';
+          statusHtml = `<span class="badge ok">${escapeHtml(t('grp.st_ok'))}</span>`;
         }
       }
       const succPct = m.sample_count > 0 ? Math.round((m.success_rate || 0) * 100) + '%' : '-';
       const latStr = m.sample_count > 0 && m.avg_latency_ms > 0 ? `${m.avg_latency_ms} ms (±${m.jitter_ms || 0})` : '-';
-      const lastStr = m.sample_count > 0 ? (m.last_ok ? `${m.last_latency_ms} ms` : '超时/失败') : '-';
+      const lastStr = m.sample_count > 0 ? (m.last_ok ? `${m.last_latency_ms} ms` : t('grp.timeout')) : '-';
       const scoreCls = m.score >= 80 ? 'ok' : (m.score > 0 ? 'warn' : 'err');
       return `
         <tr>
-          <td><b>${escapeHtml(m.tag)}</b> ${isCur ? '<span class="badge ok">当前主用</span>' : ''}</td>
+          <td><b>${escapeHtml(m.tag)}</b> ${isCur ? `<span class="badge ok">${escapeHtml(t('grp.active_badge'))}</span>` : ''}</td>
           <td>${m.sample_count > 0 ? `<span class="badge ${scoreCls}">${m.score.toFixed(1)}</span>` : '-'}</td>
-          <td>${succPct} <small class="hint">(${m.sample_count}次)</small></td>
+          <td>${succPct} <small class="hint">${escapeHtml(t('grp.samples', { n: m.sample_count }))}</small></td>
           <td><code>${latStr}</code></td>
-          <td>${lastStr}</td>
+          <td>${escapeHtml(lastStr)}</td>
           <td>${statusHtml}</td>
           <td>
-            ${isCur ? '<span class="hint">使用中</span>' : `<button class="btn secondary sm" onclick="selectGroupMember('${escapeHtml(g.tag)}', '${escapeHtml(m.tag)}')">设为当前</button>`}
+            ${isCur ? `<span class="hint">${escapeHtml(t('grp.in_use'))}</span>` : `<button class="btn secondary sm" onclick="selectGroupMember('${escapeHtml(g.tag)}', '${escapeHtml(m.tag)}')">${escapeHtml(t('grp.set_cur'))}</button>`}
           </td>
         </tr>
       `;
     }).join('');
     const histHtml = (g.switch_history && g.switch_history.length)
-      ? `<div class="hint" style="margin-top:8px">最近切换记录：` + g.switch_history.slice(0, 4).map(h =>
+      ? `<div class="hint" style="margin-top:8px">${escapeHtml(t('grp.history_label'))}` + g.switch_history.slice(0, 4).map(h =>
           `${fmtRelTime(h.at)} <code>${escapeHtml(h.from || '-')}</code> → <code>${escapeHtml(h.to)}</code> (${escapeHtml(h.reason)})`
-        ).join('；') + `</div>`
+        ).join('; ') + `</div>`
       : '';
     return `
       <div class="group-card">
         <div class="group-head">
           <div>
             <b style="font-size:15px">${escapeHtml(g.tag)}</b>
-            <span class="badge">${stLabel}</span>
+            <span class="badge">${escapeHtml(stLabel)}</span>
             ${enBadge}
-            <span class="badge ok">当前: ${escapeHtml(cur)}</span>
-            <span class="sub-meta">周期 ${g.interval_sec || 60}s · 熔断 ${g.fail_threshold || 2}次 · 冷却 ${g.cooldown_sec || 300}s · 阈值 +${g.switch_margin_pct || 25}% · ${evalMeta}${swMeta}</span>
+            <span class="badge ok">${escapeHtml(t('grp.cur_badge', { cur }))}</span>
+            <span class="sub-meta">${escapeHtml(t('grp.meta_line', { intv: g.interval_sec || 60, fail: g.fail_threshold || 2, cool: g.cooldown_sec || 300, margin: g.switch_margin_pct || 25, eval: evalMeta, sw: '' }))}${swMeta}</span>
           </div>
           <div class="actions">
-            <button class="btn sm" onclick="evaluateGroup('${escapeHtml(g.tag)}')">立即评估</button>
-            <button class="btn secondary sm" onclick="openGroupModal(${gi})">编辑</button>
-            <button class="btn danger sm" onclick="deleteGroup('${escapeHtml(g.tag)}')">删除</button>
+            <button class="btn sm" onclick="evaluateGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('grp.eval_one'))}</button>
+            <button class="btn secondary sm" onclick="openGroupModal(${gi})">${escapeHtml(t('common.edit'))}</button>
+            <button class="btn danger sm" onclick="deleteGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('common.delete'))}</button>
           </div>
         </div>
         <table>
           <thead>
             <tr>
-              <th>成员节点</th>
-              <th>综合评分</th>
-              <th>成功率</th>
-              <th>均值延迟 / 抖动</th>
-              <th>最近一次</th>
-              <th>健康状态</th>
-              <th>操作</th>
+              <th>${escapeHtml(t('grp.th_member'))}</th>
+              <th>${escapeHtml(t('grp.th_score'))}</th>
+              <th>${escapeHtml(t('grp.th_succ'))}</th>
+              <th>${escapeHtml(t('grp.th_lat'))}</th>
+              <th>${escapeHtml(t('grp.th_last'))}</th>
+              <th>${escapeHtml(t('grp.th_health'))}</th>
+              <th>${escapeHtml(t('grp.th_action'))}</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -868,8 +882,8 @@ function renderGroups() {
 function openGroupModal(idx) {
   const g = (idx !== null && state.groups[idx]) ? state.groups[idx] : null;
   editingGroupOldTag = g ? g.tag : '';
-  document.getElementById('groupModalTitle').textContent = g ? `编辑代理组「${g.tag}」` : '新建代理组';
-  document.getElementById('grpTagInput').value = g ? g.tag : '代理组A';
+  document.getElementById('groupModalTitle').textContent = g ? t('grp.modal_edit', { tag: g.tag }) : t('grp.modal_new');
+  document.getElementById('grpTagInput').value = g ? g.tag : t('grp.default_name');
   document.getElementById('grpStrategySelect').value = g ? (g.strategy || 'stable') : 'stable';
   document.getElementById('grpIntervalInput').value = g ? (g.interval_sec || 60) : 60;
   document.getElementById('grpFailInput').value = g ? (g.fail_threshold || 2) : 2;
@@ -904,10 +918,10 @@ async function submitGroupModal() {
     const enabled = !!document.getElementById('grpEnabledChk').checked;
     const members = [];
     document.querySelectorAll('.grp-mem-chk:checked').forEach(el => members.push(el.value));
-    if (!tag) throw new Error('请输入代理组名称');
-    if (!members.length) throw new Error('请至少勾选 1 个成员节点');
+    if (!tag) throw new Error(t('grp.err_no_tag'));
+    if (!members.length) throw new Error(t('grp.err_no_members'));
 
-    await withLoading(`正在保存代理组「${tag}」...`, async () => {
+    await withLoading(t('grp.save_loading', { tag }), async () => {
       await api('/api/groups/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -926,51 +940,51 @@ async function submitGroupModal() {
       closeModals();
       await refreshAll();
     });
-    toast(`代理组「${tag}」已保存并生效`);
+    toast(t('grp.save_ok', { tag }));
   } catch (e) { toast(e.message, true); }
 }
 
 async function deleteGroup(tag) {
-  if (!confirm(`确定删除代理组「${tag}」？引用该组的设备或规则将回退到备用出口。`)) return;
+  if (!confirm(t('grp.del_confirm', { tag }))) return;
   try {
-    await withLoading(`正在删除代理组「${tag}」...`, async () => {
+    await withLoading(t('grp.del_loading', { tag }), async () => {
       await api('/api/groups/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag }) });
       await refreshAll();
     });
-    toast(`已删除代理组 ${tag}`);
+    toast(t('grp.del_ok', { tag }));
   } catch (e) { toast(e.message, true); }
 }
 
 async function selectGroupMember(tag, member) {
   try {
     await api('/api/groups/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag, member }) });
-    toast(`代理组「${tag}」已无感切换至 ${member}`);
+    toast(t('grp.sw_ok', { tag, member }));
     loadGroups();
   } catch (e) { toast(e.message, true); }
 }
 
 async function evaluateGroup(tag) {
   try {
-    toast(`正在探测并评估「${tag}」...`);
+    toast(t('grp.eval_one_toast', { tag }));
     const res = await api('/api/groups/evaluate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag }) });
     state.groups = res.groups || [];
     renderGroups();
-    toast(`「${tag}」评估完成`);
+    toast(t('grp.eval_one_done', { tag }));
   } catch (e) { toast(e.message, true); }
 }
 
 async function evaluateAllGroups() {
   try {
-    toast('正在探测并评估全部代理组...');
+    toast(t('grp.eval_all_toast'));
     const res = await api('/api/groups/evaluate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
     state.groups = res.groups || [];
     renderGroups();
-    toast('全部代理组评估完成');
+    toast(t('grp.eval_all_done'));
   } catch (e) { toast(e.message, true); }
 }
 
 // ===== 云端备份与恢复 =====
-let syncState = { settings: null, profiles: [], snapshots: [], browseProfile: '' };
+let syncState = { settings: null, profiles: [], snapshots: [], browseProfile: '', adminInvites: [], adminUsers: [] };
 
 async function loadSyncTab() {
   await loadSyncSettings();
@@ -985,7 +999,7 @@ async function loadSyncSettings() {
     syncState.settings = res.settings || {};
     renderSyncSettings();
   } catch (e) {
-    toast('读取云端同步设置失败: ' + e.message, true);
+    toast(t('sync.read_err', { msg: e.message }), true);
   }
 }
 
@@ -1017,21 +1031,21 @@ function renderSyncSettings() {
   const bar = document.getElementById('syncStatusBar');
   if (bar) {
     if (s.logged_in) {
-      const roleBadge = s.is_admin ? ' <span class="badge warn">管理员</span>' : '';
+      const roleBadge = s.is_admin ? ` <span class="badge warn">${escapeHtml(t('sync.admin_badge'))}</span>` : '';
       const lastSync = s.last_synced_at
-        ? `最近同步：<strong>${escapeHtml(s.last_synced_at)}</strong> (${escapeHtml(s.last_reason || '同步')}${s.last_snap_id ? ' · ' + escapeHtml(s.last_snap_id) : ''})`
-        : '尚未执行过云端备份';
-      const errHtml = s.last_error ? ` <span class="badge err" title="${escapeHtml(s.last_error)}">上次异常: ${escapeHtml(s.last_error)}</span>` : '';
-      bar.innerHTML = `<span class="badge ok">已登录</span>${roleBadge} <span>账号：<code>${escapeHtml(s.username)}</code></span> · <span>本机设备：<code>${escapeHtml(s.profile || 's8-main')}</code></span> · <span>${lastSync}</span>${errHtml}`;
+        ? t('sync.last_sync', { ts: escapeHtml(s.last_synced_at), reason: escapeHtml(s.last_reason || t('sync.sync_word')), snap: s.last_snap_id ? ' · ' + escapeHtml(s.last_snap_id) : '' })
+        : escapeHtml(t('sync.never_synced'));
+      const errHtml = s.last_error ? ` <span class="badge err" title="${escapeHtml(s.last_error)}">${escapeHtml(t('sync.last_err', { err: s.last_error }))}</span>` : '';
+      bar.innerHTML = `<span class="badge ok">${escapeHtml(t('sync.logged_in'))}</span>${roleBadge} <span>${escapeHtml(t('sync.bar_account'))}<code>${escapeHtml(s.username)}</code></span> · <span>${escapeHtml(t('sync.bar_device'))}<code>${escapeHtml(s.profile || 's8-main')}</code></span> · <span>${lastSync}</span>${errHtml}`;
     } else {
-      bar.innerHTML = `<span class="badge warn">未登录</span> <span>请输入账号和密码登录，或点击右上角「注册新账号」开启云端同步</span>`;
+      bar.innerHTML = `<span class="badge warn">${escapeHtml(t('sync.not_logged_in'))}</span> <span>${escapeHtml(t('sync.not_logged_in_hint'))}</span>`;
     }
   }
 
   const sel = document.getElementById('syncBrowseProfile');
   if (sel && sel.options.length === 0) {
     const own = s.profile || 's8-main';
-    sel.innerHTML = `<option value="${escapeHtml(own)}">${escapeHtml(own)} (本机)</option>`;
+    sel.innerHTML = `<option value="${escapeHtml(own)}">${escapeHtml(own)} (${escapeHtml(t('sync.this_dev'))})</option>`;
     syncState.browseProfile = own;
   }
   syncAllInputTitles();
@@ -1051,7 +1065,7 @@ async function saveSyncSettings() {
     syncState.settings = res.settings;
     syncState.browseProfile = res.settings.profile || 's8-main';
     renderSyncSettings();
-    toast('云端地址与本机设备设置已保存');
+    toast(t('sync.saved_toast'));
     if (res.settings && res.settings.logged_in) {
       await loadCloudOverview();
     }
@@ -1064,8 +1078,8 @@ async function loginCloudAccount() {
     const profile = document.getElementById('syncProfile').value.trim();
     const username = document.getElementById('syncUsername').value.trim();
     const password = document.getElementById('syncPassword').value;
-    if (!username || !password) throw new Error('请输入账号和密码');
-    const res = await withLoading('正在登录并校验云端账号...', () => api('/api/sync/login', {
+    if (!username || !password) throw new Error(t('sync.err_user_pwd'));
+    const res = await withLoading(t('sync.login_loading'), () => api('/api/sync/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint, username, password, profile })
@@ -1073,7 +1087,7 @@ async function loginCloudAccount() {
     syncState.settings = res.settings;
     renderSyncSettings();
     const cnt = (res.profiles || []).length;
-    toast(`登录成功！欢迎 ${res.settings.username}，云端已有 ${cnt} 台设备备份`);
+    toast(t('sync.login_ok', { user: res.settings.username, cnt }));
     await loadCloudOverview();
   } catch (e) { toast(e.message, true); }
 }
@@ -1094,12 +1108,12 @@ async function submitRegisterAccount() {
     const password = document.getElementById('regPassword').value;
     const password2 = document.getElementById('regPassword2').value;
     const invite_code = document.getElementById('regInviteCode').value.trim();
-    if (!username) throw new Error('请输入账号名');
-    if (password.length < 6) throw new Error('密码长度至少 6 位');
-    if (password !== password2) throw new Error('两次输入的密码不一致');
-    if (!invite_code) throw new Error('请输入注册邀请码');
+    if (!username) throw new Error(t('sync.err_no_user'));
+    if (password.length < 6) throw new Error(t('sync.err_pwd_len'));
+    if (password !== password2) throw new Error(t('sync.err_pwd_diff'));
+    if (!invite_code) throw new Error(t('sync.err_no_invite'));
 
-    const res = await withLoading('正在注册并登录新账号...', () => api('/api/sync/register', {
+    const res = await withLoading(t('sync.reg_loading'), () => api('/api/sync/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint, username, password, invite_code, profile })
@@ -1107,13 +1121,13 @@ async function submitRegisterAccount() {
     syncState.settings = res.settings;
     closeModals();
     renderSyncSettings();
-    toast(`注册并登录成功！账号 ${res.settings.username} 已就绪，现在可以点击「立即加密上传」备份配置`);
+    toast(t('sync.reg_ok', { user: res.settings.username }));
     await loadCloudOverview();
   } catch (e) { toast(e.message, true); }
 }
 
 async function logoutCloudAccount() {
-  if (!confirm('确定退出当前云端账号？退出后本地网关配置不变，但会暂停云端自动同步。')) return;
+  if (!confirm(t('sync.logout_confirm'))) return;
   try {
     const res = await api('/api/sync/logout', { method: 'POST' });
     syncState.settings = res.settings;
@@ -1121,8 +1135,8 @@ async function logoutCloudAccount() {
     syncState.snapshots = [];
     renderSyncSettings();
     const tb = document.getElementById('syncSnapshotsBody');
-    if (tb) tb.innerHTML = '<tr><td colspan="6" class="hint">已退出登录，请登录账号后查看历史备份</td></tr>';
-    toast('已退出云端账号');
+    if (tb) tb.innerHTML = `<tr><td colspan="6" class="hint">${escapeHtml(t('sync.logout_empty'))}</td></tr>`;
+    toast(t('sync.logout_ok'));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1138,11 +1152,11 @@ async function submitChangePassword() {
     const old_password = document.getElementById('chgOldPwd').value;
     const new_password = document.getElementById('chgNewPwd').value;
     const new_password2 = document.getElementById('chgNewPwd2').value;
-    if (!old_password) throw new Error('请输入当前旧密码');
-    if (new_password.length < 6) throw new Error('新密码长度至少 6 位');
-    if (new_password !== new_password2) throw new Error('两次输入的新密码不一致');
+    if (!old_password) throw new Error(t('sync.err_old_pwd'));
+    if (new_password.length < 6) throw new Error(t('sync.err_new_pwd_len'));
+    if (new_password !== new_password2) throw new Error(t('sync.err_new_pwd_diff'));
 
-    const res = await withLoading('正在更新云端密码并用新密码重新加密上传...', () => api('/api/sync/change-password', {
+    const res = await withLoading(t('sync.chg_pwd_loading'), () => api('/api/sync/change-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ old_password, new_password })
@@ -1150,7 +1164,7 @@ async function submitChangePassword() {
     syncState.settings = res.settings;
     closeModals();
     renderSyncSettings();
-    toast('密码修改成功，已使用新密码重新加密并备份当前配置');
+    toast(t('sync.chg_pwd_ok'));
     await loadCloudOverview();
   } catch (e) { toast(e.message, true); }
 }
@@ -1158,43 +1172,47 @@ async function submitChangePassword() {
 async function testCloudSync() {
   try {
     const endpoint = document.getElementById('syncEndpoint').value.trim();
-    const res = await withLoading('正在测试云端连通...', () => api('/api/sync/test', {
+    const res = await withLoading(t('sync.test_loading'), () => api('/api/sync/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint })
     }));
-    const authMsg = res.auth_ok ? ` · 账号 ${res.username} 认证通过（${res.profile_count} 台设备）` : ' · 服务在线（当前未登录）';
-    toast(`连接成功 (${res.latency_ms}ms)${authMsg}`);
+    const authMsg = res.auth_ok ? t('sync.test_auth_ok', { user: res.username, cnt: res.profile_count }) : t('sync.test_online');
+    toast(t('sync.test_ok', { ms: res.latency_ms, msg: authMsg }));
   } catch (e) { toast(e.message, true); }
+}
+
+function renderSyncProfilesSelect() {
+  const own = (syncState.settings && syncState.settings.profile) || 's8-main';
+  const sel = document.getElementById('syncBrowseProfile');
+  if (!sel) return;
+  const prev = sel.value || syncState.browseProfile || own;
+  const seen = new Set();
+  const opts = [];
+  const addOpt = (p, label) => {
+    if (!p || seen.has(p)) return;
+    seen.add(p);
+    opts.push(`<option value="${escapeHtml(p)}" ${p === prev ? 'selected' : ''}>${escapeHtml(label)}</option>`);
+  };
+  const ownInfo = (syncState.profiles || []).find(x => x.profile === own);
+  addOpt(own, t('sync.this_dev_cnt', { p: own, n: ownInfo ? ownInfo.count : 0 }));
+  for (const p of (syncState.profiles || [])) {
+    addOpt(p.profile, t('sync.other_dev_cnt', { p: p.profile, n: p.count }));
+  }
+  sel.innerHTML = opts.join('');
+  syncState.browseProfile = sel.value;
 }
 
 async function loadCloudOverview() {
   if (!syncState.settings || !syncState.settings.logged_in) {
     const tb = document.getElementById('syncSnapshotsBody');
-    if (tb) tb.innerHTML = '<tr><td colspan="6" class="hint">请先登录云端账号以查看历史备份</td></tr>';
+    if (tb) tb.innerHTML = `<tr><td colspan="6" class="hint">${escapeHtml(t('sync.login_prompt'))}</td></tr>`;
     return;
   }
   try {
-    const own = (syncState.settings && syncState.settings.profile) || 's8-main';
     const profRes = await api('/api/sync/profiles');
     syncState.profiles = profRes.profiles || [];
-    const sel = document.getElementById('syncBrowseProfile');
-    const prev = sel ? (sel.value || syncState.browseProfile || own) : own;
-    const seen = new Set();
-    const opts = [];
-    const addOpt = (p, label) => {
-      if (!p || seen.has(p)) return;
-      seen.add(p);
-      opts.push(`<option value="${escapeHtml(p)}" ${p === prev ? 'selected' : ''}>${escapeHtml(label)}</option>`);
-    };
-    const ownInfo = syncState.profiles.find(x => x.profile === own);
-    addOpt(own, `${own} (本机 · ${ownInfo ? ownInfo.count : 0}个版本)`);
-    for (const p of syncState.profiles) {
-      addOpt(p.profile, `${p.profile} (${p.count}个版本)`);
-    }
-    if (sel) sel.innerHTML = opts.join('');
-    syncState.browseProfile = sel ? sel.value : own;
-    // Refresh settings view in case admin role was updated on server
+    renderSyncProfilesSelect();
     await loadSyncSettings();
     await loadCloudSnapshots();
     if (syncState.settings && syncState.settings.is_admin) {
@@ -1202,8 +1220,42 @@ async function loadCloudOverview() {
     }
   } catch (e) {
     const tb = document.getElementById('syncSnapshotsBody');
-    if (tb) tb.innerHTML = `<tr><td colspan="6" class="hint">加载云端列表失败：${escapeHtml(e.message)}</td></tr>`;
+    if (tb) tb.innerHTML = `<tr><td colspan="6" class="hint">${escapeHtml(t('sync.load_list_err', { msg: e.message }))}</td></tr>`;
   }
+}
+
+function renderCloudSnapshots() {
+  const profile = syncState.browseProfile || (syncState.settings && syncState.settings.profile) || 's8-main';
+  const tb = document.getElementById('syncSnapshotsBody');
+  if (!tb) return;
+  if (!syncState.settings || !syncState.settings.logged_in) {
+    tb.innerHTML = `<tr><td colspan="6" class="hint">${escapeHtml(t('sync.login_prompt'))}</td></tr>`;
+    return;
+  }
+  if (!syncState.snapshots.length) {
+    tb.innerHTML = `<tr><td colspan="6" class="hint">${t('sync.no_snaps', { p: escapeHtml(profile) })}</td></tr>`;
+    return;
+  }
+  tb.innerHTML = syncState.snapshots.map((s, idx) => {
+    const sum = s.summary || {};
+    const sumText = t('sync.snap_summary', { nodes: sum.nodes || 0, xray: sum.xray_nodes || 0, rules: sum.rules || 0, groups: sum.groups || 0, devices: sum.devices || 0 });
+    const ts = s.created_at ? I18N.fmtLocaleDateTime(s.created_at) : '-';
+    const latestBadge = idx === 0 ? ` <span class="badge ok">${escapeHtml(t('sync.badge_latest'))}</span>` : '';
+    const modeBadge = s.auto ? `<span class="badge">${escapeHtml(t('sync.badge_auto'))}</span>` : `<span class="badge warn">${escapeHtml(t('sync.badge_manual'))}</span>`;
+    const shortHash = s.sha256 ? s.sha256.slice(0, 10) : '-';
+    return `
+    <tr>
+      <td><code>${escapeHtml(s.id)}</code>${latestBadge}<span class="sub-meta">${escapeHtml(ts)}</span></td>
+      <td>${modeBadge}</td>
+      <td>${escapeHtml(s.note || '-')}</td>
+      <td>${escapeHtml(sumText)}</td>
+      <td>${fmtBytes(s.size || 0)}<span class="sub-meta"><code>${escapeHtml(shortHash)}</code></span></td>
+      <td class="actions-nowrap">
+        <button class="btn sm" onclick="restoreCloudSnapshot('${escapeHtml(s.id)}')">${escapeHtml(t('sync.restore_this'))}</button>
+        <button class="btn danger sm" onclick="deleteCloudSnapshot('${escapeHtml(s.id)}')">${escapeHtml(t('common.delete'))}</button>
+      </td>
+    </tr>`;
+  }).join('');
 }
 
 async function loadCloudSnapshots() {
@@ -1214,32 +1266,9 @@ async function loadCloudSnapshots() {
   try {
     const res = await api('/api/sync/snapshots?profile=' + encodeURIComponent(profile));
     syncState.snapshots = res.snapshots || [];
-    if (!syncState.snapshots.length) {
-      tb.innerHTML = `<tr><td colspan="6" class="hint">设备 <code>${escapeHtml(profile)}</code> 暂无云端快照，可点击上方「立即加密上传到云端」创建首个备份。</td></tr>`;
-      return;
-    }
-    tb.innerHTML = syncState.snapshots.map((s, idx) => {
-      const sum = s.summary || {};
-      const sumText = `节点 ${sum.nodes || 0} · Xray ${sum.xray_nodes || 0} · 规则 ${sum.rules || 0} · 组 ${sum.groups || 0} · 设备 ${sum.devices || 0}`;
-      const ts = s.created_at ? new Date(s.created_at).toLocaleString('zh-CN', { hour12: false }) : '-';
-      const latestBadge = idx === 0 ? ' <span class="badge ok">最新</span>' : '';
-      const modeBadge = s.auto ? '<span class="badge">自动</span>' : '<span class="badge warn">手动</span>';
-      const shortHash = s.sha256 ? s.sha256.slice(0, 10) : '-';
-      return `
-      <tr>
-        <td><code>${escapeHtml(s.id)}</code>${latestBadge}<span class="sub-meta">${escapeHtml(ts)}</span></td>
-        <td>${modeBadge}</td>
-        <td>${escapeHtml(s.note || '-')}</td>
-        <td>${escapeHtml(sumText)}</td>
-        <td>${fmtBytes(s.size || 0)}<span class="sub-meta"><code>${escapeHtml(shortHash)}</code></span></td>
-        <td class="actions-nowrap">
-          <button class="btn sm" onclick="restoreCloudSnapshot('${escapeHtml(s.id)}')">恢复此版本</button>
-          <button class="btn danger sm" onclick="deleteCloudSnapshot('${escapeHtml(s.id)}')">删除</button>
-        </td>
-      </tr>`;
-    }).join('');
+    renderCloudSnapshots();
   } catch (e) {
-    tb.innerHTML = `<tr><td colspan="6" class="hint">读取快照失败：${escapeHtml(e.message)}</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="6" class="hint">${escapeHtml(t('sync.read_snaps_err', { msg: e.message }))}</td></tr>`;
   }
 }
 
@@ -1247,7 +1276,7 @@ async function uploadCloudSnapshot() {
   try {
     const note = document.getElementById('syncNoteInput').value.trim();
     const force = document.getElementById('syncForceChk').checked;
-    const res = await withLoading('正在加密并上传配置到云端...', () => api('/api/sync/upload', {
+    const res = await withLoading(t('sync.upload_loading'), () => api('/api/sync/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ note, force })
@@ -1256,10 +1285,10 @@ async function uploadCloudSnapshot() {
     renderSyncSettings();
     const r = res.result || {};
     if (r.skipped) {
-      toast('配置内容与云端最新版完全一致，已跳过重复上传（可勾选「强制新建版本」强制写入）');
+      toast(t('sync.upload_skipped'));
     } else {
       document.getElementById('syncNoteInput').value = '';
-      toast(`已加密上传到 ${r.username || ''}/${r.profile}（快照 ${r.snapshot && r.snapshot.id ? r.snapshot.id : ''}，当前保留 ${r.total || '-'} 个版本）`);
+      toast(t('sync.upload_ok', { user: r.username || '', profile: r.profile, id: (r.snapshot && r.snapshot.id) ? r.snapshot.id : '', total: r.total || '-' }));
     }
     await loadCloudOverview();
   } catch (e) { toast(e.message, true); }
@@ -1267,10 +1296,10 @@ async function uploadCloudSnapshot() {
 
 async function restoreCloudSnapshot(snapId) {
   const profile = syncState.browseProfile || (syncState.settings && syncState.settings.profile) || 's8-main';
-  const label = snapId === 'latest' ? `设备「${profile}」的最新版本` : `设备「${profile}」的快照 ${snapId}`;
-  if (!confirm(`确定从云端拉取并恢复 ${label}？\n恢复前会自动备份当前配置，校验通过后重载 sing-box 与 xray。`)) return;
+  const label = snapId === 'latest' ? t('sync.restore_label_latest', { p: profile }) : t('sync.restore_label_id', { p: profile, id: snapId });
+  if (!confirm(t('sync.restore_confirm', { label }))) return;
   try {
-    const res = await withLoading(`正在从云端拉取、解密并校验恢复 ${label}...`, () => api('/api/sync/restore', {
+    const res = await withLoading(t('sync.restore_loading', { label }), () => api('/api/sync/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profile, id: snapId })
@@ -1279,20 +1308,20 @@ async function restoreCloudSnapshot(snapId) {
     renderSyncSettings();
     const sum = res.summary || {};
     await refreshAll();
-    toast(`恢复成功！已生效：节点 ${sum.nodes || 0} · 规则 ${sum.rules || 0} · 策略组 ${sum.groups || 0} · 设备 ${sum.devices || 0}`);
+    toast(t('sync.restore_ok', { nodes: sum.nodes || 0, rules: sum.rules || 0, groups: sum.groups || 0, devices: sum.devices || 0 }));
   } catch (e) { toast(e.message, true); }
 }
 
 async function deleteCloudSnapshot(snapId) {
   const profile = syncState.browseProfile || (syncState.settings && syncState.settings.profile) || 's8-main';
-  if (!confirm(`确定从云端删除 ${profile}/${snapId}？此操作不可撤销。`)) return;
+  if (!confirm(t('sync.del_snap_confirm', { p: profile, id: snapId }))) return;
   try {
-    await withLoading('正在删除云端快照...', () => api('/api/sync/delete', {
+    await withLoading(t('sync.del_snap_loading'), () => api('/api/sync/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profile, id: snapId })
     }));
-    toast(`已删除云端快照 ${snapId}`);
+    toast(t('sync.del_snap_ok', { id: snapId }));
     await loadCloudOverview();
   } catch (e) { toast(e.message, true); }
 }
@@ -1311,10 +1340,10 @@ function triggerLocalImport() {
 async function onLocalImportFileChange(ev) {
   const file = ev.target && ev.target.files && ev.target.files[0];
   if (!file) return;
-  if (!confirm(`确定从本地文件「${file.name}」恢复配置？\n系统会自动识别加密或明文格式，校验通过后生效。`)) return;
+  if (!confirm(t('sync.local_import_confirm', { name: file.name }))) return;
   try {
     const content = await file.text();
-    const res = await withLoading('正在校验并恢复本地备份文件...', () => api('/api/sync/import', {
+    const res = await withLoading(t('sync.local_import_loading'), () => api('/api/sync/import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content })
@@ -1323,16 +1352,16 @@ async function onLocalImportFileChange(ev) {
     renderSyncSettings();
     const sum = res.summary || {};
     await refreshAll();
-    toast(`本地备份恢复成功！节点 ${sum.nodes || 0} · 规则 ${sum.rules || 0} · 策略组 ${sum.groups || 0}`);
+    toast(t('sync.local_import_ok', { nodes: sum.nodes || 0, rules: sum.rules || 0, groups: sum.groups || 0 }));
   } catch (e) { toast(e.message, true); }
 }
 
 // ===== 管理员：邀请码与账号管理 =====
 function formatInviteStatus(st) {
-  if (st === 'active') return '<span class="badge ok">可用</span>';
-  if (st === 'disabled') return '<span class="badge warn">已停用</span>';
-  if (st === 'exhausted') return '<span class="badge">已用完</span>';
-  if (st === 'expired') return '<span class="badge err">已过期</span>';
+  if (st === 'active') return `<span class="badge ok">${escapeHtml(t('adm.st_active'))}</span>`;
+  if (st === 'disabled') return `<span class="badge warn">${escapeHtml(t('adm.st_disabled'))}</span>`;
+  if (st === 'exhausted') return `<span class="badge">${escapeHtml(t('adm.st_exhausted'))}</span>`;
+  if (st === 'expired') return `<span class="badge err">${escapeHtml(t('adm.st_expired'))}</span>`;
   return `<span class="badge">${escapeHtml(st || '-')}</span>`;
 }
 
@@ -1343,10 +1372,12 @@ async function loadAdminPanel() {
       api('/api/sync/admin/invites'),
       api('/api/sync/admin/users')
     ]);
-    renderAdminInvites(invRes.invites || []);
-    renderAdminUsers(usrRes.users || []);
+    syncState.adminInvites = invRes.invites || [];
+    syncState.adminUsers = usrRes.users || [];
+    renderAdminInvites(syncState.adminInvites);
+    renderAdminUsers(syncState.adminUsers);
   } catch (e) {
-    toast('加载管理员数据失败: ' + e.message, true);
+    toast(t('adm.load_err', { msg: e.message }), true);
   }
 }
 
@@ -1354,26 +1385,26 @@ function renderAdminInvites(list) {
   const tb = document.getElementById('adminInvitesBody');
   if (!tb) return;
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="6" class="hint">暂无邀请码，点击上方「+ 生成邀请码」创建</td></tr>';
+    tb.innerHTML = `<tr><td colspan="6" class="hint">${escapeHtml(t('adm.no_invites'))}</td></tr>`;
     return;
   }
   tb.innerHTML = list.map(inv => {
-    const maxTxt = inv.max_uses > 0 ? inv.max_uses : '不限';
+    const maxTxt = inv.max_uses > 0 ? inv.max_uses : t('adm.unlimited');
     const usedBy = (inv.used_by && inv.used_by.length) ? ` · ${inv.used_by.join(', ')}` : '';
-    const expTxt = inv.expires_at ? new Date(inv.expires_at).toLocaleString('zh-CN', { hour12: false }) : '永不过期';
-    const toggleLabel = inv.enabled ? '停用' : '启用';
+    const expTxt = inv.expires_at ? I18N.fmtLocaleDateTime(inv.expires_at) : t('adm.never_exp');
+    const toggleLabel = inv.enabled ? t('adm.disable_btn') : t('adm.enable_btn');
     const toggleNext = inv.enabled ? 'false' : 'true';
     const safeCode = escapeHtml(inv.code);
     return `
     <tr>
-      <td><code>${safeCode}</code> <button class="btn secondary sm" onclick="copyText('${safeCode}', '邀请码')">复制</button></td>
+      <td><code>${safeCode}</code> <button class="btn secondary sm" onclick="copyText('${safeCode}', t('adm.copy_inv_label'))">${escapeHtml(t('common.copy'))}</button></td>
       <td>${formatInviteStatus(inv.status)}</td>
-      <td>${inv.used_count || 0} / ${maxTxt}<span class="sub-meta">${escapeHtml(usedBy || '尚未使用')}</span></td>
+      <td>${inv.used_count || 0} / ${escapeHtml(maxTxt)}<span class="sub-meta">${escapeHtml(usedBy || t('adm.unused'))}</span></td>
       <td>${escapeHtml(expTxt)}</td>
       <td>${escapeHtml(inv.note || '-')}</td>
       <td class="actions-nowrap">
-        <button class="btn secondary sm" onclick="toggleAdminInvite('${safeCode}', ${toggleNext})">${toggleLabel}</button>
-        <button class="btn danger sm" onclick="deleteAdminInvite('${safeCode}')">删除</button>
+        <button class="btn secondary sm" onclick="toggleAdminInvite('${safeCode}', ${toggleNext})">${escapeHtml(toggleLabel)}</button>
+        <button class="btn danger sm" onclick="deleteAdminInvite('${safeCode}')">${escapeHtml(t('common.delete'))}</button>
       </td>
     </tr>`;
   }).join('');
@@ -1383,17 +1414,17 @@ function renderAdminUsers(list) {
   const tb = document.getElementById('adminUsersBody');
   if (!tb) return;
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="5" class="hint">暂无账号记录</td></tr>';
+    tb.innerHTML = `<tr><td colspan="5" class="hint">${escapeHtml(t('adm.no_users'))}</td></tr>`;
     return;
   }
   tb.innerHTML = list.map(u => {
-    const roleBadge = u.role === 'admin' ? '<span class="badge warn">管理员</span>' : '<span class="badge">普通用户</span>';
-    const ts = u.created_at ? new Date(u.created_at).toLocaleString('zh-CN', { hour12: false }) : '-';
+    const roleBadge = u.role === 'admin' ? `<span class="badge warn">${escapeHtml(t('sync.admin_badge'))}</span>` : `<span class="badge">${escapeHtml(t('sync.user_badge'))}</span>`;
+    const ts = u.created_at ? I18N.fmtLocaleDateTime(u.created_at) : '-';
     return `
     <tr>
       <td><code>${escapeHtml(u.username)}</code></td>
       <td>${roleBadge}</td>
-      <td>${u.device_count || 0} 台</td>
+      <td>${escapeHtml(t('adm.dev_count', { n: u.device_count || 0 }))}</td>
       <td><code>${escapeHtml(u.invite_used || '-')}</code></td>
       <td>${escapeHtml(ts)}</td>
     </tr>`;
@@ -1415,9 +1446,9 @@ async function createAdminInvite() {
     document.getElementById('invNoteInput').value = '';
     const created = res.invite && res.invite.code ? res.invite.code : '';
     if (created) {
-      copyText(created, '新邀请码');
+      copyText(created, t('adm.copy_new_inv_label'));
     } else {
-      toast('邀请码已生成');
+      toast(t('adm.inv_created'));
     }
     await loadAdminPanel();
   } catch (e) { toast(e.message, true); }
@@ -1430,84 +1461,89 @@ async function toggleAdminInvite(code, enabled) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code, enabled })
     });
-    toast(`邀请码 ${code} 已${enabled ? '启用' : '停用'}`);
+    toast(t('adm.inv_toggled', { code, act: enabled ? t('adm.enable_btn') : t('adm.disable_btn') }));
     await loadAdminPanel();
   } catch (e) { toast(e.message, true); }
 }
 
 async function deleteAdminInvite(code) {
-  if (!confirm(`确定删除邀请码 ${code}？已用该码注册过的账号不受影响。`)) return;
+  if (!confirm(t('adm.inv_del_confirm', { code }))) return;
   try {
     await api('/api/sync/admin/invites/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code })
     });
-    toast(`已删除邀请码 ${code}`);
+    toast(t('adm.inv_del_ok', { code }));
     await loadAdminPanel();
   } catch (e) { toast(e.message, true); }
 }
 
 let lastUpdateInfo = null;
 
-async function checkPanelUpdate() {
-  const btn = document.getElementById('btnCheckUpdate');
+function renderUpdateInfo(u) {
+  if (!u) return;
   const hint = document.getElementById('updateStatusHint');
   const notesBox = document.getElementById('updateNotesBox');
   const btnPanel = document.getElementById('btnUpgradePanel');
   const btnFull = document.getElementById('btnUpgradeFull');
-  if (btn) { btn.disabled = true; btn.textContent = '检查中...'; }
+  const verBadge = document.getElementById('panelVerBadge');
+  if (verBadge) verBadge.textContent = u.current_version || 'dev';
+  const viaTxt = u.via ? t('upd.via', { via: u.via }) : '';
+  const pub = u.published_at ? u.published_at.replace('T', ' ').replace('Z', ' UTC') : '';
+  if (u.has_update) {
+    hint.innerHTML = `<span class="badge ok">${escapeHtml(t('upd.new_badge', { ver: u.latest_version }))}</span> ${t('upd.new_detail', { cur: escapeHtml(u.current_version), pub: escapeHtml(pub), via: escapeHtml(viaTxt), url: escapeHtml(u.release_url) })}`;
+    if (btnPanel && u.panel_asset) {
+      btnPanel.textContent = t('upd.panel_mb', { mb: (u.panel_asset.size / 1048576).toFixed(1) });
+      btnPanel.classList.remove('hidden');
+    }
+    if (btnFull && u.magisk_asset) {
+      btnFull.textContent = t('upd.full_mb', { mb: (u.magisk_asset.size / 1048576).toFixed(1) });
+      btnFull.classList.remove('hidden');
+    }
+  } else {
+    hint.innerHTML = `<span class="badge ok">${escapeHtml(t('upd.latest_badge'))}</span> ${t('upd.latest_detail', { cur: escapeHtml(u.current_version), latest: escapeHtml(u.latest_version), via: escapeHtml(viaTxt) })}`;
+    if (btnPanel && u.panel_asset) {
+      btnPanel.textContent = t('upd.reinstall_panel', { ver: u.latest_version });
+      btnPanel.classList.remove('hidden');
+    }
+    if (btnFull && u.magisk_asset) {
+      btnFull.textContent = t('upd.reinstall_full', { ver: u.latest_version });
+      btnFull.classList.remove('hidden');
+    }
+  }
+  if (notesBox) {
+    if (u.release_notes) {
+      notesBox.textContent = u.release_notes;
+      notesBox.classList.remove('hidden');
+    } else {
+      notesBox.classList.add('hidden');
+    }
+  }
+}
+
+async function checkPanelUpdate() {
+  const btn = document.getElementById('btnCheckUpdate');
+  const hint = document.getElementById('updateStatusHint');
+  if (btn) { btn.disabled = true; btn.textContent = t('upd.checking'); }
   try {
     const res = await api('/api/update/check');
     const u = res.update;
     lastUpdateInfo = u;
-    const verBadge = document.getElementById('panelVerBadge');
-    if (verBadge) verBadge.textContent = u.current_version || 'dev';
-    const viaTxt = u.via ? `（经 ${u.via}）` : '';
-    const pub = u.published_at ? u.published_at.replace('T', ' ').replace('Z', ' UTC') : '';
-    if (u.has_update) {
-      hint.innerHTML = `<span class="badge ok">发现新版本 ${escapeHtml(u.latest_version)}</span> 当前 <code>${escapeHtml(u.current_version)}</code> · 发布时间 ${escapeHtml(pub)} ${escapeHtml(viaTxt)} · <a href="${escapeHtml(u.release_url)}" target="_blank" rel="noopener">查看 Release</a>`;
-      if (btnPanel && u.panel_asset) {
-        btnPanel.textContent = `仅升级面板 (${(u.panel_asset.size / 1048576).toFixed(1)} MB)`;
-        btnPanel.classList.remove('hidden');
-      }
-      if (btnFull && u.magisk_asset) {
-        btnFull.textContent = `全量升级含内核 (${(u.magisk_asset.size / 1048576).toFixed(1)} MB)`;
-        btnFull.classList.remove('hidden');
-      }
-      toast(`发现新版本 ${u.latest_version}`);
-    } else {
-      hint.innerHTML = `<span class="badge ok">已是最新</span> 当前版本 <code>${escapeHtml(u.current_version)}</code>，GitHub 最新 <code>${escapeHtml(u.latest_version)}</code> ${escapeHtml(viaTxt)}`;
-      if (btnPanel && u.panel_asset) {
-        btnPanel.textContent = `重装面板 (${u.latest_version})`;
-        btnPanel.classList.remove('hidden');
-      }
-      if (btnFull && u.magisk_asset) {
-        btnFull.textContent = `全量重装含内核 (${u.latest_version})`;
-        btnFull.classList.remove('hidden');
-      }
-      toast('当前已是最新版本');
-    }
-    if (notesBox) {
-      if (u.release_notes) {
-        notesBox.textContent = u.release_notes;
-        notesBox.classList.remove('hidden');
-      } else {
-        notesBox.classList.add('hidden');
-      }
-    }
+    renderUpdateInfo(u);
+    toast(u.has_update ? t('upd.toast_new', { ver: u.latest_version }) : t('upd.toast_latest'));
   } catch (e) {
-    toast('检查更新失败: ' + e.message, true);
-    if (hint) hint.textContent = '检查更新失败: ' + e.message;
+    toast(t('upd.check_err', { msg: e.message }), true);
+    if (hint) hint.textContent = t('upd.check_err', { msg: e.message });
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '检查更新'; }
+    if (btn) { btn.disabled = false; btn.textContent = t('upd.check'); }
   }
 }
 
 async function applyPanelUpdate(mode) {
-  const label = mode === 'full' ? '全量升级（s8-panel + sing-box + xray + service.sh，期间短暂断网约 8~12 秒）' : '仅升级面板（约 3~5 秒热重启，期间不断网）';
-  const targetVer = (lastUpdateInfo && lastUpdateInfo.latest_version) ? lastUpdateInfo.latest_version : '最新版本';
-  if (!confirm(`确认执行 ${label} 至 ${targetVer}？\n\n升级前会自动校验 SHA-256 与配置兼容性，所有节点与规则均完整保留。`)) {
+  const label = mode === 'full' ? t('upd.mode_full') : t('upd.mode_panel');
+  const targetVer = (lastUpdateInfo && lastUpdateInfo.latest_version) ? lastUpdateInfo.latest_version : t('upd.latest_word');
+  if (!confirm(t('upd.confirm', { label, ver: targetVer }))) {
     return;
   }
   const btnCheck = document.getElementById('btnCheckUpdate');
@@ -1515,19 +1551,19 @@ async function applyPanelUpdate(mode) {
   const btnFull = document.getElementById('btnUpgradeFull');
   const hint = document.getElementById('updateStatusHint');
   [btnCheck, btnPanel, btnFull].forEach(b => { if (b) b.disabled = true; });
-  if (hint) hint.innerHTML = `<span class="badge warn">正在下载并校验 ${escapeHtml(targetVer)}...</span> 请勿关闭页面（${mode === 'full' ? '约 15~45 秒' : '约 5~15 秒'}）`;
+  if (hint) hint.innerHTML = `<span class="badge warn">${escapeHtml(t('upd.downloading', { ver: targetVer }))}</span> ${escapeHtml(t('upd.wait_hint', { eta: mode === 'full' ? t('upd.eta_full') : t('upd.eta_panel') }))}`;
   try {
     const res = await api('/api/update/apply', {
       method: 'POST',
       body: JSON.stringify({ mode })
     });
     const r = res.result || {};
-    toast(r.message || '升级包校验并写入成功，正在重启...');
-    if (hint) hint.innerHTML = `<span class="badge ok">${escapeHtml(r.message || '正在重启新版本...')}</span> 正在等待面板恢复...`;
+    toast(r.message || t('upd.restarting_toast'));
+    if (hint) hint.innerHTML = `<span class="badge ok">${escapeHtml(r.message || t('upd.restarting_badge'))}</span> ${escapeHtml(t('upd.waiting_reconnect'))}`;
     waitForPanelReconnect(r.to_version || targetVer);
   } catch (e) {
-    toast('升级失败: ' + e.message, true);
-    if (hint) hint.innerHTML = `<span class="badge err">升级失败</span> ${escapeHtml(e.message)}`;
+    toast(t('upd.failed_toast', { msg: e.message }), true);
+    if (hint) hint.innerHTML = `<span class="badge err">${escapeHtml(t('upd.failed_badge'))}</span> ${escapeHtml(e.message)}`;
     [btnCheck, btnPanel, btnFull].forEach(b => { if (b) b.disabled = false; });
   }
 }
@@ -1542,7 +1578,7 @@ function waitForPanelReconnect(expectVer) {
         const d = await r.json();
         if (d && d.ok && (tries >= 3 || d.panel_version === expectVer)) {
           clearInterval(timer);
-          toast(`升级完成！当前运行版本: ${d.panel_version || expectVer}`);
+          toast(t('upd.done_toast', { ver: d.panel_version || expectVer }));
           setTimeout(() => location.reload(), 600);
         }
       }
@@ -1554,4 +1590,33 @@ function waitForPanelReconnect(expectVer) {
   }, 1500);
 }
 
+window.onPanelLangChanged = function () {
+  if (state.status) {
+    renderStatus();
+    renderDevices();
+    renderNodes();
+    renderGroups();
+    renderRules();
+  }
+  if (syncState.settings) {
+    renderSyncSettings();
+    if (syncState.settings.logged_in) {
+      renderSyncProfilesSelect();
+      renderCloudSnapshots();
+      if (syncState.settings.is_admin) {
+        renderAdminInvites(syncState.adminInvites || []);
+        renderAdminUsers(syncState.adminUsers || []);
+      }
+    }
+  }
+  if (lastClashData) {
+    renderClashConnections(lastClashData);
+  }
+  if (lastUpdateInfo) {
+    renderUpdateInfo(lastUpdateInfo);
+  }
+  syncAllInputTitles();
+};
+
+I18N.applyI18nDOM();
 refreshAll();

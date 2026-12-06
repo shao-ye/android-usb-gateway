@@ -50,7 +50,8 @@
   - 同时兼容 Android 9 传统 `android_usb` 与 **Android 10~15 ConfigFS**（`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}` 固定虚拟 MAC + UDC 拔插检测）。
   - 自动探测 USB 共享网卡名（`rndis0` / `usb0` / `ncm0`）与上游 WAN 接口（`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`），支持 Windows RNDIS 与原生 USB NCM 驱动。
   - 针对 Android 11~15 自动关闭 eBPF 共享卸载（`tether_offload_disabled=1`）、启用 `iptables -w 2` 锁等待并将转发规则插入 `FORWARD` 链首（绕过 `tetherctrl_FORWARD` 默认 `DROP`）。
-- **纯 Go 零依赖 Web 管理控制台（`http://192.168.42.129:8090`）**：
+- **纯 Go 零依赖 Web 管理控制台（`http://192.168.42.129:8090`，支持中英文一键切换）**：
+  - **全界面中英双语即时切换**：顶部内置 `中文 | EN` 切换开关（自动识别浏览器语言并记忆偏好，支持 `?lang=en/zh`），零刷新即时切换全部页面、弹窗、状态标签与提示信息。
   - **设备与源 IP 分流**：自动发现接入设备，支持按源 IP / CIDR 一键分配出口节点或代理组，保存前自动执行 `sing-box check` 校验并热重启。
   - **批量导入与真连接测速**：一键批量导入 `vless://`、`vmess://`、`hysteria2://`、`tuic://`、`ss://`、`trojan://` 链接，支持单节点/全量真连接延迟与出口 IP 探测。
   - **实时连接与流量监控**：反代本机 Clash API（`127.0.0.1:9090`），实时查看连接明细、上下行速率与日志。
@@ -279,8 +280,8 @@ Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9�
 - **Dual-Core Architecture (`sing-box` + `Xray` sidecar)**:
   - `sing-box` handles USB & local `TPROXY`, anti-pollution DNS, and multi-port `mixed` egress.
   - `Xray` sidecar transparently bridges `vless+xhttp` nodes into the exact same panel, speed test, and multi-port workflow.
-- **Embedded Web Control Panel (`http://192.168.42.129:8090`)**:
-  - Per-device source-IP routing, bulk URI import (`vless` / `vmess` / `hysteria2` / `tuic` / `ss` / `trojan`), real-connection latency & exit-IP probing, live Clash API monitor, and **one-click in-panel online upgrade** (with mandatory `SHA256SUMS.txt`, ARM64 ELF, and `sing-box check` verification).
+- **Embedded Web Control Panel (`http://192.168.42.129:8090`, Bilingual ZH/EN)**:
+  - Instant `中文 | EN` topbar switcher (auto-detects browser locale, remembers preference, zero reload), per-device source-IP routing, bulk URI import (`vless` / `vmess` / `hysteria2` / `tuic` / `ss` / `trojan`), real-connection latency & exit-IP probing, live Clash API monitor, and **one-click in-panel online upgrade** (with mandatory `SHA256SUMS.txt`, ARM64 ELF, and `sing-box check` verification).
 - **Zero-Knowledge E2EE Cloud Sync (Cloudflare Workers + KV)**:
   - Dual-derivation `username + password` authentication, local gzip + AES-256-GCM encryption, multi-account & multi-device (`profile`) isolation (up to 15 snapshots each), and Admin invite-code management.
 - **24/7 Battery Protection & TWRP Disaster Recovery**:

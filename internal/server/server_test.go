@@ -135,4 +135,20 @@ func TestServerEndpointsAndLANFilter(t *testing.T) {
 	if cur := srv.Mgr.LoadMeta().Groups[0].Current; cur != "NTT-VLESS" {
 		t.Fatalf("expected group current NTT-VLESS, got %q", cur)
 	}
+
+	// Verify embedded bilingual assets (index.html + i18n.js)
+	reqIdx := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqIdx.RemoteAddr = "192.168.42.252:50009"
+	rrIdx := httptest.NewRecorder()
+	h.ServeHTTP(rrIdx, reqIdx)
+	if rrIdx.Code != http.StatusOK || !bytes.Contains(rrIdx.Body.Bytes(), []byte(`src="/i18n.js"`)) || !bytes.Contains(rrIdx.Body.Bytes(), []byte(`id="langSwitch"`)) {
+		t.Fatalf("expected index.html to expose langSwitch and /i18n.js, got %d", rrIdx.Code)
+	}
+	reqI18n := httptest.NewRequest(http.MethodGet, "/i18n.js", nil)
+	reqI18n.RemoteAddr = "192.168.42.252:50010"
+	rrI18n := httptest.NewRecorder()
+	h.ServeHTTP(rrI18n, reqI18n)
+	if rrI18n.Code != http.StatusOK || !bytes.Contains(rrI18n.Body.Bytes(), []byte("s8_panel_lang")) {
+		t.Fatalf("expected 200 on /i18n.js, got %d", rrI18n.Code)
+	}
 }

@@ -13,7 +13,7 @@ try {
     $ModuleDir = Join-Path $PSScriptRoot "magisk-module"
   }
   if (-not $Serial) {
-    $lines = (adb devices) | Select-Object -Skip 1 | Where-Object { $_ -match '\S+\s+device$' }
+    $lines = @((adb devices) | Select-Object -Skip 1 | Where-Object { $_ -match '\S+\s+device$' })
     if ($lines.Count -eq 1) {
       $Serial = ($lines[0] -split '\s+')[0]
       Write-Host "Auto-detected ADB device: $Serial"
