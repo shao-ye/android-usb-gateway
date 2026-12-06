@@ -43,6 +43,24 @@
 - **24/7 长期通电硬件保护**：自动启用三星 `store_mode=1` 零售护电模式（电量维持 60%~70% 不断电防鼓包），附可选横屏 AOD 桌面时钟解锁脚本。
 - **TWRP 离线 USB 流式整机备份 / 恢复**：内置 PowerShell 自动化脚本，绕过 Android 9 `ext4 RO_COMPAT_QUOTA` 限制（`-o ro,noload` 只读挂载 + 8 核 `pigz` USB 直写 PC 硬盘 + `SHA256SUMS.txt` 校验）。
 
+### 界面预览
+
+#### 节点管理与多端口映射（SOCKS5 / HTTP 独立端口 + 延迟测速）
+
+![节点管理与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes.png)
+
+#### 智能代理组（多维评分 + 无感热切换）
+
+![智能代理组](https://image.5202021.xyz/api/rfile/android-usb-gateway-groups.png)
+
+#### 分流规则（域名后缀 / 目标 IP / 规则集 / 源 IP 分流）
+
+![分流规则](https://image.5202021.xyz/api/rfile/android-usb-gateway-rules.png)
+
+#### 零知识云端备份恢复 & 管理员邀请码管理
+
+![云端备份恢复与邀请码管理](https://image.5202021.xyz/api/rfile/android-usb-gateway-sync.png)
+
 ### 架构总览
 
 ```mermaid
@@ -218,6 +236,28 @@ Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9�
   - Dual-derivation `username + password` authentication, local gzip + AES-256-GCM encryption, multi-account & multi-device (`profile`) isolation (up to 15 snapshots each), and Admin invite-code management.
 - **24/7 Battery Protection & TWRP Disaster Recovery**:
   - Enables Samsung retail `store_mode=1` (60%–70% charge cap) to prevent battery swelling, plus offline USB-streaming TWRP backup/restore scripts (`scripts/twrp_backup.ps1` & `twrp_restore.ps1`).
+
+<details>
+<summary>🖼️ More Web Console Screenshots (Nodes, Smart Proxy Groups, Routing Rules, Cloud Sync)</summary>
+<br>
+
+**Nodes & Per-Node Mixed Ports (SOCKS5 / HTTP + Latency Probe)**
+
+![Nodes & Multi-Port Mapping](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes.png)
+
+**Smart Proxy Groups (Multi-Factor Scoring + Seamless Hot-Failover)**
+
+![Smart Proxy Groups](https://image.5202021.xyz/api/rfile/android-usb-gateway-groups.png)
+
+**Routing Rules (Domain Suffix, Target CIDR, Rule-Set & Source IP)**
+
+![Routing Rules](https://image.5202021.xyz/api/rfile/android-usb-gateway-rules.png)
+
+**Zero-Knowledge E2EE Cloud Sync & Admin Invite Management**
+
+![Cloud Backup & Invite Management](https://image.5202021.xyz/api/rfile/android-usb-gateway-sync.png)
+
+</details>
 
 ### Quick Start
 
