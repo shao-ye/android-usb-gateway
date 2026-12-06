@@ -1,68 +1,80 @@
-# Android USB RNDIS Transparent Gateway (`android-usb-gateway`)
+# Android USB Gateway · 安卓 USB RNDIS 透明代理网关
 
-将闲置的已 Root 安卓手机（如 Samsung Galaxy S8 / Android 9+）改造为**即插即用的 USB RNDIS 透明代理网关 + 多端口出口服务器**，零电脑端代理客户端、零 Android `VpnService` 冲突，附带零第三方依赖 Go Web 管理面板、零知识端到端加密云同步（Cloudflare Workers + KV）以及 TWRP 离线流式整机备份脚本。
+<div align="center">
+
+**[English](#english) ｜ [简体中文](#中文)**
+
+[![下载](https://img.shields.io/github/v/release/shao-ye/android-usb-gateway?style=for-the-badge&label=%E4%B8%8B%E8%BD%BD&color=06b6d4&logo=android&logoColor=white)](https://github.com/shao-ye/android-usb-gateway/releases/latest)
+[![Telegram](https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/MultiPortProxy)
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-%E8%B5%9E%E5%8A%A9%E9%A1%B9%E7%9B%AE-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
+[![License](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](LICENSE)
+[![LINUX DO](https://img.shields.io/badge/LINUX-DO-FFB003.svg?style=for-the-badge&logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+)](https://linux.do)
+
+</div>
+
+将闲置的已 Root 安卓手机（Samsung Galaxy S8 及 Android 9~15 通用）改造为**即插即用的 USB RNDIS 透明代理网关 + 多端口出口服务器**，零电脑端代理客户端、零 Android `VpnService` 冲突，内置纯 Go 零依赖 Web 控制台、零知识端到端加密云同步（Cloudflare Workers + KV）、面板内一键在线热升级与 TWRP 离线流式整机备份脚本。
+
+> 纯 Go 标准库实现 Web 控制台（零第三方依赖），静态编译为单个 `linux/arm64` 二进制文件，内置 Mozilla Root CA（兼容 Android 9 严格 TLS 1.2+）。
 
 ---
 
-## 核心特性
+## 中文
 
-- **即插即用 USB RNDIS 透明网关**：通过 Magisk 模块常驻看门狗自动维持 `rndis,adb` 模式、固定虚拟 MAC (`02:42:42:00:00:01` / `02`) 与网关 IP (`192.168.42.129/24`)，PC 插上 USB 线即走全局/分流透明代理，拔线即恢复。
+### 核心特性
+
+- **即插即用 USB RNDIS / NCM 透明网关**：通过 Magisk / KernelSU / APatch 模块常驻看门狗自动维持 USB 网络共享、固定虚拟 MAC (`02:42:42:00:00:01` / `02`) 与网关 IP (`192.168.42.129/24`)，PC 插线即走全局/分流透明代理，拔线即恢复。
 - **双核联动（`sing-box` + `Xray` sidecar）**：
   - `sing-box` 负责 `TPROXY`（`12345` USB 客户端透明代理 / `12346` 手机本机透明代理）、防污染 DNS（`15353`）以及多节点 `mixed`（SOCKS5 + HTTP）独立端口分配（`20001+`，适配指纹浏览器多窗口独立 IP）。
-  - `Xray` sidecar 自动桥接 `vless+xhttp` 等协议，统一在 Web 面板管理与热更新。
-- **零第三方依赖 Go Web 管理控制台（`http://192.168.42.129:8090`）**：
-  - 仅依赖 Go 标准库，静态编译为单个 `linux/arm64` 二进制文件，内置 Mozilla Root CA（兼容 Android 9 严格 TLS 1.2+）。
-  - **设备与源 IP 分流**：自动发现 `rndis0` 接入设备，支持按源 IP / CIDR 一键分配不同出口节点与排序规则，保存前自动执行 `sing-box check` 校验并热重启。
-  - **节点导入与测速**：批量导入 `vless://`、`vmess://`、`hysteria2://`、`tuic://`、`ss://`、`trojan://` 链接，内置节点真连接测速与自动负载均衡组。
-  - **实时连接与流量监控**：反代本机 Clash API（`127.0.0.1:9090`），实时查看连接明细、上下行速率与日志。
-  - **面板内一键检查与在线热升级**：支持直接在 Web 控制台检查 GitHub Releases 最新版本，提供「仅升级面板 (~7 MB，3 秒热重启不断网)」与「全量升级含内核 (~32 MB)」两档模式，升级前强制校验 `SHA256SUMS.txt`、ARM64 ELF 头与 `sing-box check`，保留全部个人配置。
-- **零知识端到端加密云同步（Cloudflare Workers + KV）**：
-  - 采用「账号 + 密码」双派生零知识架构（本地 gzip + AES-256-GCM 加密，服务端无法解密任何节点与配置）。
-  - 支持管理员动态生成/停用/删除邀请码、多账号完全隔离、每账号多设备（`profile`）各保留最近 15 个版本、变更自动防抖备份与本地加密文件导入/导出。
+  - `Xray` sidecar 自动桥接 `vless+xhttp` 等协议，统一在 Web 面板管理与热重载。
 - **Android 9 ~ 15 全版本通用化（ConfigFS + 多网卡自适应）**：
   - 同时兼容 Android 9 传统 `android_usb` 与 **Android 10~15 ConfigFS**（`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}` 固定虚拟 MAC + UDC 拔插检测）。
-  - 自动探测 USB 共享网卡名（`rndis0` / `usb0` / `ncm0`）与上游 WAN 接口（`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`），支持 Windows RNDIS 与 USB NCM 驱动。
+  - 自动探测 USB 共享网卡名（`rndis0` / `usb0` / `ncm0`）与上游 WAN 接口（`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`），支持 Windows RNDIS 与原生 USB NCM 驱动。
   - 针对 Android 11~15 自动关闭 eBPF 共享卸载（`tether_offload_disabled=1`）、启用 `iptables -w 2` 锁等待并将转发规则插入 `FORWARD` 链首（绕过 `tetherctrl_FORWARD` 默认 `DROP`）。
+- **纯 Go 零依赖 Web 管理控制台（`http://192.168.42.129:8090`）**：
+  - **设备与源 IP 分流**：自动发现接入设备，支持按源 IP / CIDR 一键分配出口节点与规则排序，保存前自动执行 `sing-box check` 校验并热重启。
+  - **节点导入、测速与负载均衡**：批量导入 `vless://`、`vmess://`、`hysteria2://`、`tuic://`、`ss://`、`trojan://` 链接，内置真连接测速与自动负载均衡代理组。
+  - **实时连接与流量监控**：反代本机 Clash API（`127.0.0.1:9090`），实时查看连接明细、上下行速率与日志。
+  - **面板内一键检查与在线热升级**：直接在 Web 控制台检查 GitHub Releases 最新版本，提供「仅升级面板 (~7 MB，3 秒热重启不断网)」与「全量升级含内核 (~32 MB)」两档模式，升级前强制校验 `SHA256SUMS.txt`、ARM64 ELF 头与 `sing-box check`，保留全部个人配置。
+- **零知识端到端加密云同步（Cloudflare Workers + KV）**：
+  - 「账号 + 密码」双派生零知识架构（本地 gzip + AES-256-GCM 加密，服务端无法解密任何节点与配置）。
+  - 支持管理员动态生成/停用/删除邀请码、多账号完全隔离、每账号多设备（`profile`）各保留最近 15 个版本、变更防抖自动备份与本地加密文件导入/导出。
 - **24/7 长期通电硬件保护**：自动启用三星 `store_mode=1` 零售护电模式（电量维持 60%~70% 不断电防鼓包），附可选横屏 AOD 桌面时钟解锁脚本。
 - **TWRP 离线 USB 流式整机备份 / 恢复**：内置 PowerShell 自动化脚本，绕过 Android 9 `ext4 RO_COMPAT_QUOTA` 限制（`-o ro,noload` 只读挂载 + 8 核 `pigz` USB 直写 PC 硬盘 + `SHA256SUMS.txt` 校验）。
 
----
-
-## 架构总览
+### 架构总览
 
 ```mermaid
 flowchart LR
-  PC["Windows / Linux / VM<br/>USB RNDIS (192.168.42.x)"] -->|TCP/UDP + DNS| RNDIS["Android rndis0<br/>192.168.42.129/24"]
+  PC["Windows / Linux / VM<br/>USB RNDIS / NCM (192.168.42.x)"] -->|TCP/UDP + DNS| RNDIS["Android rndis0 / usb0 / ncm0<br/>192.168.42.129/24"]
   RNDIS -->|iptables TPROXY :12345<br/>DNS REDIRECT :15353| SB["sing-box (linux/arm64)<br/>TPROXY + DNS + Mixed :20001+"]
   APP["Android 本机应用<br/>(可按包名豁免)"] -->|OUTPUT mark 0x2 -> :12346| SB
   SB <-->|VLESS-XHTTP 本地桥接| XR["Xray sidecar (linux/arm64)"]
-  SB -->|wlan0 / 4G| NET["Internet / Proxy Nodes"]
+  SB -->|wlan0 / 4G / 5G| NET["Internet / Proxy Nodes"]
   PANEL["s8-panel Web 控制台<br/>:8090 (仅限 192.168.42.0/24)"] <--> SB
   PANEL <-->|AES-256-GCM E2EE| CF["Cloudflare Workers + KV<br/>(零知识云同步)"]
 ```
 
----
-
-## 目录结构
+### 目录结构
 
 ```text
 .
-├── main.go                           # s8-panel 入口
+├── main.go                           # s8-panel 入口（含版本注入与 -version 校验）
 ├── internal/
 │   ├── balancer/                     # 节点测速与负载均衡调度
 │   ├── config/                       # sing-box / Xray 配置读写、校验与快照打包
 │   ├── server/                       # HTTP API、Clash API 反代与内嵌 Web 前端
 │   ├── syncer/                       # 零知识 E2EE 云同步引擎（内置 Mozilla CA）
-│   ├── sysinfo/                      # 电池、内存、ARP 设备与系统指标采集
+│   ├── sysinfo/                      # 电池、内存、多网卡 ARP 设备与系统指标采集
+│   ├── updater/                      # 面板内在线检查与 SHA-256 校验热升级引擎
 │   └── uri/                          # 代理分享链接解析器
 ├── cloudflare-worker/
 │   ├── worker.js                     # Cloudflare Worker v3（多账号 + 管理员邀请码）
 │   ├── wrangler.toml.example         # Worker 部署配置模板
 │   └── README.md                     # 云同步后端部署说明
-├── magisk-module/                    # Magisk 刷机模块源码模板
+├── magisk-module/                    # Magisk / KernelSU / APatch 刷机模块源码模板
 │   ├── module.prop
 │   ├── customize.sh
-│   ├── service.sh                    # TPROXY + RNDIS 看门狗 + 电池保护主脚本
+│   ├── service.sh                    # Android 9-15 ConfigFS/TPROXY 看门狗与电池保护
 │   ├── uninstall.sh
 │   ├── s8-gateway.example.json       # 初始最小化 sing-box 配置模板
 │   └── optional/aod_landscape.sh     # 可选：三星 S8 横屏 AOD 时钟解锁
@@ -75,18 +87,16 @@ flowchart LR
 └── .github/workflows/ci-and-release.yml  # CI 单元测试 & Tag 自动打包 Magisk ZIP
 ```
 
----
+### 快速开始
 
-## 快速开始
+#### 方式一：已 Root 手机插电脑「一键全自动部署」（最推荐）
 
-### 方式一：已 Root 手机插电脑「一键全自动部署」（最推荐）
-
-适用环境：已 Root（Magisk / KernelSU / APatch）并开启「USB 调试」的安卓手机（如 Samsung Galaxy S8，Android 9~15 均兼容），**电脑端无需提前装 Go、Git 或 ADB**。
+适用环境：已 Root（Magisk / KernelSU / APatch）并开启「USB 调试」的安卓手机（Android 9~15 均兼容），**电脑端无需提前装 Go、Git 或 ADB**。
 
 以**管理员身份**打开 PowerShell，直接运行：
 
 ```powershell
-# 一行远程命令自动部署（自动补齐 ADB -> 下载并校验最新 Release -> 静默刷入 -> 重启 -> 自动配 Windows RNDIS 网卡 -> 可选云同步恢复）
+# 一行远程命令自动部署（自动补齐 ADB -> 下载校验最新 Release -> 静默刷入 -> 重启 -> 自动配 Windows 网卡 -> 可选云同步恢复）
 irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/install.ps1 | iex
 ```
 
@@ -94,23 +104,23 @@ irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/i
 
 ```powershell
 .\scripts\install.ps1 -DryRun                              # 仅预检设备、Root、TPROXY，不做任何修改
-.\scripts\install.ps1                                      # 完整一键部署（第 6 步提供：跳过 / 默认云同步地址 / 自定义地址）
-.\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.1.0.zip  # 离线包部署
+.\scripts\install.ps1                                      # 完整一键部署（第 6 步可选：跳过 / 默认云同步地址 / 自定义地址）
+.\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.3.0.zip  # 离线包部署
 .\scripts\install.ps1 -Proxy http://127.0.0.1:10808        # 通过本地代理下载 GitHub Release
 ```
 
-### 方式二：手动下载 Magisk 模块包刷入
+#### 方式二：手动下载 Magisk 模块包刷入
 
 1. 在 [Releases](../../releases) 下载最新 `android-usb-gateway-magisk-vX.Y.Z.zip`（已由 GitHub Actions 自动打包 `s8-panel` + `sing-box` + `xray` + `geoip-cn.srs`）。
-2. 在手机 Magisk App 中「模块 → 从本地安装」刷入并重启手机。
-3. 用 USB 数据线连接电脑，将电脑上识别到的 RNDIS 网卡设为静态 IP：
+2. 在手机 Magisk / KernelSU / APatch 中「模块 → 从本地安装」刷入并重启手机。
+3. 用 USB 数据线连接电脑，将电脑上识别到的 RNDIS / NCM 网卡设为静态 IP：
    - IP 地址：`192.168.42.252`（或 `192.168.42.x`）
    - 子网掩码：`255.255.255.0`
    - 默认网关：`192.168.42.129`
    - 首选 DNS：`192.168.42.129`
 4. 浏览器打开 **`http://192.168.42.129:8090`**，导入节点、配置分流规则，或直接登录云端同步一键恢复历史配置。
 
-### 方式三：从源码编译并通过 ADB 热部署
+#### 方式三：从源码编译并通过 ADB 热部署
 
 环境要求：Go 1.22+、ADB（手机开启 USB 调试并具备 Root 权限）。
 
@@ -118,7 +128,7 @@ irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/i
 # 运行单元测试 + 交叉编译 linux/arm64 + 自动推送至已连接设备并重启服务
 .\build_and_deploy.ps1
 
-# 可选：构建时注入个人默认云同步域名
+# 可选：构建时注入默认云同步域名
 .\build_and_deploy.ps1 -DefaultSyncEndpoint "https://sync.example.com"
 ```
 
@@ -146,16 +156,127 @@ npx wrangler deploy
 .\scripts\twrp_restore.ps1 -BackupFolder "D:\AndroidBackups\Android_TWRP_20261206_000000"
 ```
 
----
+### 安全说明
 
-## 安全说明
-
-- Web 管理控制台默认仅允许本机回环（`127.0.0.1`）与 USB 内网网段（`192.168.42.0/24`）访问，且 `service.sh` 会在 `wlan0` / `rmnet_data*` 外部接口自动 `DROP` 对 `8090`、`15353` 及 `20000:29999` 端口的入站请求。
+- Web 管理控制台默认仅允许本机回环（`127.0.0.1`）与 USB 内网网段（`192.168.42.0/24`）访问，且 `service.sh` 会在 `wlan+`、`rmnet_data+`、`ccmni+`、`eth+` 等外部接口自动 `DROP` 对 `8090`、`15353` 及 `20000:29999` 端口的入站请求。
 - 本仓库不包含任何私人代理节点、密钥、Cloudflare KV ID 或设备序列号；请勿将包含个人节点的 `s8-gateway.json` 或 `cloudflare-worker/wrangler.toml` 提交到公开仓库（均已加入 `.gitignore`）。
 - 可通过创建 `/data/adb/modules/s8_gateway/exempt-packages.txt`（每行一个 Android 包名）动态豁免不需要走透明代理的本机应用。
 
+### 💬 交流与反馈
+
+欢迎加入 [Telegram 交流群](https://t.me/MultiPortProxy)，讨论使用问题、功能建议和版本更新。
+
+### ❤️ 赞助支持
+
+开源不易，如果这个项目帮到了你，可以请作者喝杯咖啡 ☕
+
+公开 GitHub Sponsors 支持者会自动展示在[项目官网鸣谢墙](https://mpp.shaoyeai.com/#sponsor)。隐私赞助不会公开身份。
+
+国际用户可以通过 GitHub Sponsors 支持项目：
+
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-%E8%B5%9E%E5%8A%A9%E9%A1%B9%E7%9B%AE-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
+
+中国大陆用户可以使用微信或支付宝：
+
+[![请我喝杯咖啡](https://img.shields.io/badge/%E2%98%95_%E8%AF%B7%E6%88%91%E5%96%9D%E6%9D%AF%E5%92%96%E5%95%A1-%E5%BE%AE%E4%BF%A1%20%2F%20%E6%94%AF%E4%BB%98%E5%AE%9D-07C160?style=for-the-badge&logo=wechat&logoColor=white)](https://mpp.shaoyeai.com/#sponsor)
+
+<details>
+<summary>📱 点击展开微信赞赏码 / 支付宝收款码</summary>
+<br>
+<p>
+  <img src="docs/donate-wechat.jpg" alt="微信赞赏码" height="260">
+  <img src="docs/donate-alipay.png" alt="支付宝收款码" height="260">
+</p>
+</details>
+
+### 免责声明
+
+本项目仅用于在**本人自有设备**上对你**自己拥有合法使用权**的网络节点进行透明网关路由、端口分发与多环境调试等技术用途。使用者须严格遵守所在国家和地区的法律法规，并对自己的使用行为负全部责任。作者不对任何滥用行为承担责任。
+
 ---
 
-## License
+## English
 
-[MIT License](LICENSE)
+Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9–15** `arm64-v8a` device) into a **plug-and-play USB RNDIS/NCM transparent proxy gateway & multi-port egress server** — no desktop proxy client needed and zero Android `VpnService` conflicts.
+
+> Built with pure Go standard library (zero third-party dependencies), statically compiled into a single `linux/arm64` binary with an embedded Mozilla Root CA bundle for strict TLS 1.2+ compatibility on older Android versions.
+
+### Highlights
+
+- **Plug-and-Play USB RNDIS / NCM Transparent Gateway**: A persistent Magisk / KernelSU / APatch watchdog maintains USB tethering, pins the virtual MAC (`02:42:42:00:00:01` / `02`) and gateway IP (`192.168.42.129/24`), and routes connected PCs/VMs cleanly through `iptables TPROXY`.
+- **Android 9–15 Universal Support**:
+  - Dual-stack USB gadget MAC pinning for both legacy `android_usb` (Android 9) and modern **ConfigFS** (`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}`, Android 10–15).
+  - Auto-detects USB interfaces (`rndis0` / `usb0` / `ncm0`) and upstream WANs (`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`), disables Android 11+ eBPF tether offload (`tether_offload_disabled=1`), and inserts `FORWARD` rules ahead of `tetherctrl_FORWARD`.
+- **Dual-Core Architecture (`sing-box` + `Xray` sidecar)**:
+  - `sing-box` handles USB & local `TPROXY`, anti-pollution DNS, and per-node `mixed` (SOCKS5 + HTTP) ports (`20001+`) for multi-profile antidetect browsers.
+  - `Xray` sidecar transparently bridges `vless+xhttp` nodes.
+- **Embedded Web Control Panel (`http://192.168.42.129:8090`)**:
+  - Per-device source-IP routing, bulk URI import (`vless` / `vmess` / `hysteria2` / `tuic` / `ss` / `trojan`), latency benchmarking, load-balancing groups, live Clash API monitor, and **one-click in-panel online upgrade** (with mandatory `SHA256SUMS.txt`, ARM64 ELF, and `sing-box check` verification).
+- **Zero-Knowledge E2EE Cloud Sync (Cloudflare Workers + KV)**:
+  - Dual-derivation `username + password` authentication, local gzip + AES-256-GCM encryption, multi-account & multi-device (`profile`) isolation (up to 15 snapshots each), and Admin invite-code management.
+- **24/7 Battery Protection & TWRP Disaster Recovery**:
+  - Enables Samsung retail `store_mode=1` (60%–70% charge cap) to prevent battery swelling, plus offline USB-streaming TWRP backup/restore scripts (`scripts/twrp_backup.ps1` & `twrp_restore.ps1`).
+
+### Quick Start
+
+#### Option 1: One-Click Windows PC Deployer (Recommended)
+
+Plug a rooted Android device (with USB debugging enabled) into your Windows PC and run in an **elevated PowerShell** (no Go, Git, or pre-installed ADB required):
+
+```powershell
+irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/install.ps1 | iex
+```
+
+Or run locally / double-click `scripts\install.bat`:
+
+```powershell
+.\scripts\install.ps1 -DryRun   # Pre-flight check only (no changes)
+.\scripts\install.ps1           # Full hands-free install + Windows RNDIS/NCM auto-setup + optional Cloud Sync restore
+```
+
+#### Option 2: Flash Magisk Module ZIP Manually
+
+1. Download `android-usb-gateway-magisk-vX.Y.Z.zip` from [Releases](../../releases) and install it in Magisk / KernelSU / APatch, then reboot.
+2. Configure the PC's USB RNDIS/NCM adapter with static IP `192.168.42.252/24`, Gateway `192.168.42.129`, DNS `192.168.42.129`.
+3. Open `http://192.168.42.129:8090` in your browser.
+
+#### Option 3: Build from Source
+
+```powershell
+.\build_and_deploy.ps1
+```
+
+### License & Cores
+
+Licensed under the [MIT License](LICENSE). The `s8-panel` Go control plane is pure standard library code and invokes `sing-box` (GPL-3.0) and `Xray-core` (MPL-2.0) as separate external processes. GitHub Actions release bundles fetch official upstream `sing-box` and `Xray-core` binaries for user convenience.
+
+### 💬 Community
+
+Join the [Telegram group](https://t.me/MultiPortProxy) for support, feedback, and release updates.
+
+### ❤️ Donate
+
+If this project helps you, consider buying the author a coffee ☕
+
+Public GitHub Sponsors supporters are automatically listed on the [project sponsor wall](https://mpp.shaoyeai.com/#sponsor). Private sponsorships never reveal identity.
+
+International supporters can use GitHub Sponsors:
+
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-Support_this_project-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
+
+Supporters in mainland China can use WeChat or Alipay:
+
+[![Buy me a coffee](https://img.shields.io/badge/%E2%98%95_Buy_me_a_coffee-WeChat%20%2F%20Alipay-07C160?style=for-the-badge&logo=wechat&logoColor=white)](https://mpp.shaoyeai.com/#sponsor)
+
+<details>
+<summary>📱 WeChat reward code / Alipay QR code</summary>
+<br>
+<p>
+  <img src="docs/donate-wechat.jpg" alt="WeChat reward code" height="260">
+  <img src="docs/donate-alipay.png" alt="Alipay QR code" height="260">
+</p>
+</details>
+
+### Disclaimer
+
+This project is intended solely for managing transparent routing, port fan-out, and multi-environment debugging on your **own hardware** with proxy nodes you are **legally entitled to use**. You are responsible for complying with the laws and regulations in your jurisdiction. The author assumes no liability for misuse.
