@@ -16,7 +16,7 @@
 
 > 纯 Go 标准库实现 Web 控制台（零第三方依赖），静态编译为单个 `linux/arm64` 二进制文件，内置 Mozilla Root CA（兼容 Android 9 严格 TLS 1.2+）。
 
-![Web 控制台界面截图](docs/screenshot.png)
+![Web 控制台界面截图](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel.png)
 
 ---
 
