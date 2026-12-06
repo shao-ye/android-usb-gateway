@@ -1,0 +1,33 @@
+# Local / personal Cloudflare Worker config & wrangler cache
+cloudflare-worker/wrangler.toml
+cloudflare-worker/.wrangler/
+cloudflare-worker/node_modules/
+
+# Personal local notes & runtime configs (never commit secrets or nodes)
+网络架构与实现说明.md
+*.local.*
+*.bak
+*.log
+s8-gateway.json
+s8-xray.json
+s8-sync.json
+s8-panel-meta.json
+exempt-packages.txt
+
+# Compiled binaries & downloaded cores
+/s8-panel
+/dist/
+magisk-module/s8-panel
+magisk-module/sing-box
+magisk-module/xray
+magisk-module/*.srs
+magisk-module/s8-gateway.json
+*.exe
+*.zip
+
+# Backup folders & OS/IDE files
+twrp-backups/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

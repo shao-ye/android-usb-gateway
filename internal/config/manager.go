@@ -1,0 +1,2124 @@
+package config
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"s8-panel/internal/uri"
+)
+
+// Manager owns reading, validating, persisting, reloading, and testing sing-box + xray configs.
+type Manager struct {
+	mu             sync.Mutex
+	ConfigPath     string
+	SingBoxBin     string
+	PIDFile        string
+	LogPath        string
+	MetaPath       string
+	XrayBin        string
+	XrayConfigPath string
+	XrayPIDFile    string
+	XrayLogPath    string
+	OnChange       func(reason string)
+	suppressNotify bool
+}
+
+func (m *Manager) notifyChange(reason string) {
+	if m.OnChange != nil {
+		m.OnChange(reason)
+	}
+}
+
+type RuleSpec struct {
+	SourceIPCIDR []string `json:"source_ip_cidr,omitempty"`
+	IPCIDR       []string `json:"ip_cidr,omitempty"`
+	DomainSuffix []string `json:"domain_suffix,omitempty"`
+	RuleSet      []string `json:"rule_set,omitempty"`
+	Outbound     string   `json:"outbound"`
+	Enabled      *bool    `json:"enabled,omitempty"`
+	Note         string   `json:"note,omitempty"`
+}
+
+func (r RuleSpec) IsEnabled() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+type DeviceMeta struct {
+	Alias string `json:"alias"`
+}
+
+type XrayNodeSpec struct {
+	Protocol string         `json:"protocol,omitempty"`
+	Server   string         `json:"server,omitempty"`
+	Port     int            `json:"port,omitempty"`
+	Outbound map[string]any `json:"outbound"`
+}
+
+type ProxyGroupSpec struct {
+	Tag             string   `json:"tag"`
+	Members         []string `json:"members"`
+	Strategy        string   `json:"strategy,omitempty"`
+	IntervalSec     int      `json:"interval_sec,omitempty"`
+	FailThreshold   int      `json:"fail_threshold,omitempty"`
+	CooldownSec     int      `json:"cooldown_sec,omitempty"`
+	SwitchMarginPct int      `json:"switch_margin_pct,omitempty"`
+	Current         string   `json:"current,omitempty"`
+	Enabled         *bool    `json:"enabled,omitempty"`
+}
+
+func (g ProxyGroupSpec) IsEnabled() bool {
+	return g.Enabled == nil || *g.Enabled
+}
+
+func (g ProxyGroupSpec) Normalized() ProxyGroupSpec {
+	if g.Strategy != "latency" {
+		g.Strategy = "stable"
+	}
+	if g.IntervalSec < 15 {
+		g.IntervalSec = 60
+	}
+	if g.FailThreshold < 1 {
+		g.FailThreshold = 2
+	}
+	if g.CooldownSec < 0 {
+		g.CooldownSec = 300
+	}
+	if g.SwitchMarginPct <= 0 {
+		g.SwitchMarginPct = 25
+	}
+	if g.Enabled == nil {
+		g.Enabled = boolPtr(true)
+	}
+	return g
+}
+
+type MetaStore struct {
+	Devices     map[string]DeviceMeta   `json:"devices"`
+	Ports       map[string]int          `json:"ports,omitempty"`
+	XrayNodes   map[string]XrayNodeSpec `json:"xray_nodes,omitempty"`
+	Rules       []RuleSpec              `json:"rules,omitempty"`
+	Groups      []ProxyGroupSpec        `json:"groups,omitempty"`
+	TestResults map[string]TestResult   `json:"test_results,omitempty"`
+}
+
+func (m *Manager) LoadRaw() (map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loadRawUnlocked()
+}
+
+func (m *Manager) loadRawUnlocked() (map[string]any, error) {
+	data, err := os.ReadFile(m.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (m *Manager) LoadMeta() MetaStore {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loadMetaUnlocked()
+}
+
+func (m *Manager) loadMetaUnlocked() MetaStore {
+	ms := MetaStore{
+		Devices:     map[string]DeviceMeta{},
+		Ports:       map[string]int{},
+		XrayNodes:   map[string]XrayNodeSpec{},
+		TestResults: map[string]TestResult{},
+	}
+	if m.MetaPath == "" {
+		return ms
+	}
+	data, err := os.ReadFile(m.MetaPath)
+	if err != nil {
+		return ms
+	}
+	_ = json.Unmarshal(data, &ms)
+	if ms.Devices == nil {
+		ms.Devices = map[string]DeviceMeta{}
+	}
+	if ms.Ports == nil {
+		ms.Ports = map[string]int{}
+	}
+	if ms.XrayNodes == nil {
+		ms.XrayNodes = map[string]XrayNodeSpec{}
+	}
+	if ms.TestResults == nil {
+		ms.TestResults = map[string]TestResult{}
+	}
+	return ms
+}
+
+func (m *Manager) saveMetaUnlocked(ms MetaStore) error {
+	if m.MetaPath == "" {
+		return nil
+	}
+	b, err := json.MarshalIndent(ms, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(m.MetaPath, append(b, '\n'), 0600)
+}
+
+func (m *Manager) SaveDeviceAlias(key, alias string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		delete(ms.Devices, key)
+	} else {
+		ms.Devices[key] = DeviceMeta{Alias: alias}
+	}
+	if err := m.saveMetaUnlocked(ms); err != nil {
+		return err
+	}
+	go m.notifyChange("device_alias")
+	return nil
+}
+
+func extractRouteRules(cfg map[string]any) (rules []RuleSpec, finalOutbound string) {
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		if f, ok := routeMap["final"].(string); ok {
+			finalOutbound = f
+		}
+		if rawRules, ok := routeMap["rules"].([]any); ok {
+			for _, item := range rawRules {
+				rm, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				var spec RuleSpec
+				if ob, ok := rm["outbound"].(string); ok {
+					spec.Outbound = ob
+				}
+				spec.SourceIPCIDR = extractStringSlice(rm["source_ip_cidr"])
+				spec.IPCIDR = extractStringSlice(rm["ip_cidr"])
+				spec.DomainSuffix = extractStringSlice(rm["domain_suffix"])
+				spec.RuleSet = extractStringSlice(rm["rule_set"])
+				if (len(spec.SourceIPCIDR) > 0 || len(spec.IPCIDR) > 0 || len(spec.DomainSuffix) > 0 || len(spec.RuleSet) > 0) && spec.Outbound != "" {
+					spec.Enabled = boolPtr(true)
+					rules = append(rules, spec)
+				}
+			}
+		}
+	}
+	return rules, finalOutbound
+}
+
+func rulesEqual(a, b []RuleSpec) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	strSliceEq := func(x, y []string) bool {
+		if len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if x[i] != y[i] {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range a {
+		if a[i].Outbound != b[i].Outbound ||
+			!strSliceEq(a[i].SourceIPCIDR, b[i].SourceIPCIDR) ||
+			!strSliceEq(a[i].IPCIDR, b[i].IPCIDR) ||
+			!strSliceEq(a[i].DomainSuffix, b[i].DomainSuffix) ||
+			!strSliceEq(a[i].RuleSet, b[i].RuleSet) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) ExtractSummary() (outbounds []map[string]any, rules []RuleSpec, finalOutbound string, err error) {
+	cfg, err := m.LoadRaw()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if rawObs, ok := cfg["outbounds"].([]any); ok {
+		for _, item := range rawObs {
+			if ob, ok := item.(map[string]any); ok {
+				outbounds = append(outbounds, ob)
+			}
+		}
+	}
+	activeRules, finalOutbound := extractRouteRules(cfg)
+	ms := m.LoadMeta()
+	if len(ms.Rules) == 0 {
+		return outbounds, activeRules, finalOutbound, nil
+	}
+	var enabledInMeta []RuleSpec
+	for _, r := range ms.Rules {
+		if r.IsEnabled() {
+			enabledInMeta = append(enabledInMeta, r)
+		}
+	}
+	if rulesEqual(enabledInMeta, activeRules) {
+		normalized := make([]RuleSpec, len(ms.Rules))
+		for i, r := range ms.Rules {
+			normalized[i] = r
+			normalized[i].Enabled = boolPtr(r.IsEnabled())
+		}
+		return outbounds, normalized, finalOutbound, nil
+	}
+	merged := append([]RuleSpec(nil), activeRules...)
+	for _, r := range ms.Rules {
+		if !r.IsEnabled() {
+			r.Enabled = boolPtr(false)
+			merged = append(merged, r)
+		}
+	}
+	return outbounds, merged, finalOutbound, nil
+}
+
+func (m *Manager) UpsertOutbounds(newObs []map[string]any, replace bool) error {
+	nodes := make([]uri.ParsedNode, 0, len(newObs))
+	for _, ob := range newObs {
+		nodes = append(nodes, uri.ParsedNode{Outbound: ob})
+	}
+	return m.UpsertNodesEx(nodes, nil, replace, false)
+}
+
+// UpsertNodesEx adds or updates sing-box / xray-xhttp nodes with optional explicit ports or auto-port allocation.
+func (m *Manager) UpsertNodesEx(newNodes []uri.ParsedNode, reqPorts []int, replace bool, autoPort bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	existing := extractOutboundList(cfg)
+	indexByTag := map[string]int{}
+	for i, ob := range existing {
+		if t, _ := ob["tag"].(string); t != "" {
+			indexByTag[t] = i
+		}
+	}
+	usedPorts := map[int]string{}
+	for tag, p := range ms.Ports {
+		if p > 0 {
+			usedPorts[p] = tag
+		}
+	}
+	nextFreePort := func() int {
+		for p := 20001; p <= 29999; p++ {
+			if !isReservedPort(p) && usedPorts[p] == "" {
+				return p
+			}
+		}
+		return 0
+	}
+
+	seenInBatch := map[string]bool{}
+	for i, n := range newNodes {
+		ob := n.Outbound
+		normalizeVMessOutbounds([]map[string]any{ob})
+		tag, _ := ob["tag"].(string)
+		if tag == "" {
+			return fmt.Errorf("节点缺少 tag")
+		}
+		if idx, ok := indexByTag[tag]; ok && replace && !seenInBatch[tag] {
+			existing[idx] = ob
+		} else {
+			if _, exists := indexByTag[tag]; exists || seenInBatch[tag] {
+				base := tag
+				num := 2
+				for {
+					candidate := fmt.Sprintf("%s-%d", base, num)
+					if _, used := indexByTag[candidate]; !used && !seenInBatch[candidate] {
+						tag = candidate
+						ob["tag"] = tag
+						break
+					}
+					num++
+				}
+			}
+			indexByTag[tag] = len(existing)
+			existing = append(existing, ob)
+		}
+		seenInBatch[tag] = true
+
+		if n.XrayOutbound != nil {
+			ms.XrayNodes[tag] = XrayNodeSpec{
+				Protocol: n.Protocol,
+				Server:   n.Server,
+				Port:     n.ServerPort,
+				Outbound: n.XrayOutbound,
+			}
+		} else {
+			delete(ms.XrayNodes, tag)
+		}
+
+		wantPort := 0
+		if i < len(reqPorts) && reqPorts[i] > 0 {
+			wantPort = reqPorts[i]
+		} else if autoPort && ms.Ports[tag] == 0 {
+			wantPort = nextFreePort()
+		}
+		if wantPort > 0 {
+			if isReservedPort(wantPort) || wantPort < 1024 || wantPort > 65535 {
+				return fmt.Errorf("节点 %s 端口 %d 无效或为保留端口", tag, wantPort)
+			}
+			if owner := usedPorts[wantPort]; owner != "" && owner != tag {
+				return fmt.Errorf("端口 %d 已被节点 %s 占用", wantPort, owner)
+			}
+			if oldP := ms.Ports[tag]; oldP > 0 && oldP != wantPort {
+				delete(usedPorts, oldP)
+			}
+			ms.Ports[tag] = wantPort
+			usedPorts[wantPort] = tag
+		}
+	}
+	cfg["outbounds"] = existing
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+func (m *Manager) DeleteOutbound(tag string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if tag == "direct" || tag == "auto-select" || tag == "manual-select" {
+		return fmt.Errorf("内置出站 %s 不可删除", tag)
+	}
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	existing := extractOutboundList(cfg)
+	var filtered []map[string]any
+	removed := false
+	for _, ob := range existing {
+		if t, _ := ob["tag"].(string); t == tag {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, ob)
+	}
+	if !removed {
+		return fmt.Errorf("未找到节点: %s", tag)
+	}
+	delete(ms.Ports, tag)
+	delete(ms.XrayNodes, tag)
+	fallback := "direct"
+	for _, ob := range filtered {
+		t, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if t != "" && tp != "direct" && tp != "block" && tp != "selector" && tp != "urltest" {
+			fallback = t
+			break
+		}
+	}
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		if f, _ := routeMap["final"].(string); f == tag {
+			routeMap["final"] = fallback
+		}
+		if rawRules, ok := routeMap["rules"].([]any); ok {
+			for _, item := range rawRules {
+				if rm, ok := item.(map[string]any); ok {
+					if ob, _ := rm["outbound"].(string); ob == tag {
+						rm["outbound"] = fallback
+					}
+				}
+			}
+		}
+	}
+	for i := range ms.Rules {
+		if ms.Rules[i].Outbound == tag {
+			ms.Rules[i].Outbound = fallback
+		}
+	}
+	for i := range ms.Groups {
+		var kept []string
+		for _, mem := range ms.Groups[i].Members {
+			if mem != tag {
+				kept = append(kept, mem)
+			}
+		}
+		ms.Groups[i].Members = kept
+		if ms.Groups[i].Current == tag {
+			if len(kept) > 0 {
+				ms.Groups[i].Current = kept[0]
+			} else {
+				ms.Groups[i].Current = "direct"
+			}
+		}
+	}
+	cfg["outbounds"] = filtered
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// SaveGroup creates or updates a custom selector proxy group and syncs it into sing-box outbounds.
+func (m *Manager) SaveGroup(spec ProxyGroupSpec, oldTag string) error {
+	spec.Tag = strings.TrimSpace(spec.Tag)
+	if spec.Tag == "" {
+		return fmt.Errorf("代理组名称不能为空")
+	}
+	if spec.Tag == "direct" || spec.Tag == "block" || spec.Tag == "manual-select" || spec.Tag == "auto-select" {
+		return fmt.Errorf("代理组名称不能使用保留名 %q", spec.Tag)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	validNode := map[string]bool{}
+	existingOutbounds := extractOutboundList(cfg)
+	customGroupTags := map[string]bool{}
+	for _, g := range ms.Groups {
+		customGroupTags[g.Tag] = true
+	}
+	for _, ob := range existingOutbounds {
+		t, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if t == "" {
+			continue
+		}
+		if t == spec.Tag && t != oldTag && !customGroupTags[t] {
+			return fmt.Errorf("名称 %q 已被普通节点占用", spec.Tag)
+		}
+		if tp != "selector" && tp != "urltest" && tp != "block" {
+			validNode[t] = true
+		}
+	}
+	var members []string
+	seen := map[string]bool{}
+	for _, mem := range spec.Members {
+		mem = strings.TrimSpace(mem)
+		if mem != "" && validNode[mem] && !seen[mem] {
+			seen[mem] = true
+			members = append(members, mem)
+		}
+	}
+	if len(members) == 0 {
+		return fmt.Errorf("代理组至少需要包含 1 个有效节点")
+	}
+	spec.Members = members
+	spec = spec.Normalized()
+	if spec.Current == "" || !seen[spec.Current] {
+		spec.Current = members[0]
+	}
+
+	idx := -1
+	for i, g := range ms.Groups {
+		if g.Tag == spec.Tag || (oldTag != "" && g.Tag == oldTag) {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		ms.Groups[idx] = spec
+	} else {
+		ms.Groups = append(ms.Groups, spec)
+	}
+
+	// Rename references if oldTag changed
+	if oldTag != "" && oldTag != spec.Tag {
+		if p, ok := ms.Ports[oldTag]; ok && p > 0 {
+			ms.Ports[spec.Tag] = p
+			delete(ms.Ports, oldTag)
+		}
+		if tr, ok := ms.TestResults[oldTag]; ok {
+			tr.Tag = spec.Tag
+			ms.TestResults[spec.Tag] = tr
+			delete(ms.TestResults, oldTag)
+		}
+		for i := range ms.Rules {
+			if ms.Rules[i].Outbound == oldTag {
+				ms.Rules[i].Outbound = spec.Tag
+			}
+		}
+		if routeMap, ok := cfg["route"].(map[string]any); ok {
+			if f, _ := routeMap["final"].(string); f == oldTag {
+				routeMap["final"] = spec.Tag
+			}
+			for _, rm := range extractMapSlice(routeMap["rules"]) {
+				if ob, _ := rm["outbound"].(string); ob == oldTag {
+					rm["outbound"] = spec.Tag
+				}
+			}
+		}
+		var cleanedObs []map[string]any
+		for _, ob := range existingOutbounds {
+			if t, _ := ob["tag"].(string); t == oldTag {
+				continue
+			}
+			cleanedObs = append(cleanedObs, ob)
+		}
+		cfg["outbounds"] = cleanedObs
+	}
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// DeleteGroup removes a custom proxy group and falls back any rules/final referencing it.
+func (m *Manager) DeleteGroup(tag string) error {
+	tag = strings.TrimSpace(tag)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	var nextGroups []ProxyGroupSpec
+	found := false
+	for _, g := range ms.Groups {
+		if g.Tag == tag {
+			found = true
+			continue
+		}
+		nextGroups = append(nextGroups, g)
+	}
+	if !found {
+		return fmt.Errorf("未找到代理组: %s", tag)
+	}
+	ms.Groups = nextGroups
+
+	existing := extractOutboundList(cfg)
+	var filtered []map[string]any
+	fallback := "direct"
+	for _, ob := range existing {
+		t, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if t == tag {
+			continue
+		}
+		filtered = append(filtered, ob)
+		if fallback == "direct" && t != "" && tp != "direct" && tp != "block" && tp != "selector" && tp != "urltest" {
+			fallback = t
+		}
+	}
+	for i := range ms.Rules {
+		if ms.Rules[i].Outbound == tag {
+			ms.Rules[i].Outbound = fallback
+		}
+	}
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		if f, _ := routeMap["final"].(string); f == tag {
+			routeMap["final"] = fallback
+		}
+		for _, rm := range extractMapSlice(routeMap["rules"]) {
+			if ob, _ := rm["outbound"].(string); ob == tag {
+				rm["outbound"] = fallback
+			}
+		}
+	}
+	cfg["outbounds"] = filtered
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// SetGroupCurrent updates a group's persisted active member in metadata and sing-box default (without restarting).
+func (m *Manager) SetGroupCurrent(tag, member string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	updated := false
+	for i := range ms.Groups {
+		if ms.Groups[i].Tag == tag {
+			ms.Groups[i].Current = member
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		return fmt.Errorf("未找到代理组: %s", tag)
+	}
+	return m.saveMetaUnlocked(ms)
+}
+
+// SetNodePort assigns or clears (port=0) a mixed (SOCKS5+HTTP) listen port for an outbound tag.
+func (m *Manager) SetNodePort(tag string, port int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	found := false
+	for _, ob := range extractOutboundList(cfg) {
+		if t, _ := ob["tag"].(string); t == tag {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("未找到节点: %s", tag)
+	}
+	if port == 0 {
+		delete(ms.Ports, tag)
+		return m.applyConfigWithSyncUnlocked(cfg, ms)
+	}
+	if port < 1024 || port > 65535 || isReservedPort(port) {
+		return fmt.Errorf("端口 %d 无效或为系统保留端口 (支持 1024-65535)", port)
+	}
+	for otherTag, p := range ms.Ports {
+		if otherTag != tag && p == port {
+			return fmt.Errorf("端口 %d 已被节点 %q 占用", port, otherTag)
+		}
+	}
+	ms.Ports[tag] = port
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// AssignNextFreePort allocates the first available port >= basePort for tag (or returns its existing port).
+func (m *Manager) AssignNextFreePort(tag string, basePort int) (int, error) {
+	if basePort < 1024 || basePort > 60000 {
+		basePort = 20001
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return 0, err
+	}
+	ms := m.loadMetaUnlocked()
+	found := false
+	for _, ob := range extractOutboundList(cfg) {
+		if t, _ := ob["tag"].(string); t == tag {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return 0, fmt.Errorf("未找到节点: %s", tag)
+	}
+	if existing := ms.Ports[tag]; existing > 0 {
+		return existing, nil
+	}
+	used := map[int]bool{}
+	for _, p := range ms.Ports {
+		if p > 0 {
+			used[p] = true
+		}
+	}
+	for p := basePort; p <= 65535; p++ {
+		if !isReservedPort(p) && !used[p] {
+			ms.Ports[tag] = p
+			if err := m.applyConfigWithSyncUnlocked(cfg, ms); err != nil {
+				return 0, err
+			}
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("可用端口不足")
+}
+
+// AutoAssignPorts assigns sequential mixed ports starting at basePort to proxy nodes.
+func (m *Manager) AutoAssignPorts(basePort int, reassignAll bool) error {
+	if basePort < 1024 || basePort > 60000 {
+		basePort = 20001
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	if reassignAll {
+		ms.Ports = map[string]int{}
+	}
+	used := map[int]bool{}
+	for _, p := range ms.Ports {
+		if p > 0 {
+			used[p] = true
+		}
+	}
+	cur := basePort
+	nextPort := func() int {
+		for cur <= 65535 {
+			p := cur
+			cur++
+			if !isReservedPort(p) && !used[p] {
+				used[p] = true
+				return p
+			}
+		}
+		return 0
+	}
+	for _, ob := range extractOutboundList(cfg) {
+		tag, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if tag == "" || tp == "direct" || tp == "block" || tp == "urltest" || tag == "auto-select" || tag == "manual-select" {
+			continue
+		}
+		if ms.Ports[tag] > 0 {
+			continue
+		}
+		p := nextPort()
+		if p == 0 {
+			return fmt.Errorf("可用端口不足")
+		}
+		ms.Ports[tag] = p
+	}
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+func (m *Manager) SaveRules(rules []RuleSpec, finalOutbound string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	obs := extractOutboundList(cfg)
+	validTags := map[string]bool{}
+	for _, ob := range obs {
+		if t, _ := ob["tag"].(string); t != "" {
+			validTags[t] = true
+		}
+	}
+	if !validTags[finalOutbound] {
+		return fmt.Errorf("默认出口 %q 不存在", finalOutbound)
+	}
+	routeMap, ok := cfg["route"].(map[string]any)
+	if !ok {
+		routeMap = map[string]any{"auto_detect_interface": true}
+	}
+	// Preserve system rules (e.g. hijack-dns, sniff, mixed-*, s8-local-tproxy) that are not user IP/domain rules.
+	var built []map[string]any
+	for _, rm := range extractMapSlice(routeMap["rules"]) {
+		_, hasSrc := rm["source_ip_cidr"]
+		_, hasDst := rm["ip_cidr"]
+		_, hasDom := rm["domain_suffix"]
+		_, hasRS := rm["rule_set"]
+		if !hasSrc && !hasDst && !hasDom && !hasRS {
+			built = append(built, rm)
+		}
+	}
+	var savedMetaRules []RuleSpec
+	for _, r := range rules {
+		if !validTags[r.Outbound] {
+			return fmt.Errorf("规则引用了不存在的出口 %q", r.Outbound)
+		}
+		cleanedSrc, err := cleanCIDRs(r.SourceIPCIDR)
+		if err != nil {
+			return err
+		}
+		cleanedDst, err := cleanCIDRs(r.IPCIDR)
+		if err != nil {
+			return err
+		}
+		cleanedDom, err := cleanDomainSuffixes(r.DomainSuffix)
+		if err != nil {
+			return err
+		}
+		cleanedRS, err := cleanRuleSets(r.RuleSet)
+		if err != nil {
+			return err
+		}
+		if len(cleanedSrc) == 0 && len(cleanedDst) == 0 && len(cleanedDom) == 0 && len(cleanedRS) == 0 {
+			continue
+		}
+		enabled := r.IsEnabled()
+		savedMetaRules = append(savedMetaRules, RuleSpec{
+			SourceIPCIDR: cleanedSrc,
+			IPCIDR:       cleanedDst,
+			DomainSuffix: cleanedDom,
+			RuleSet:      cleanedRS,
+			Outbound:     r.Outbound,
+			Enabled:      boolPtr(enabled),
+			Note:         strings.TrimSpace(r.Note),
+		})
+		if !enabled {
+			continue
+		}
+		entry := map[string]any{
+			"action":   "route",
+			"outbound": r.Outbound,
+		}
+		if len(cleanedSrc) > 0 {
+			entry["source_ip_cidr"] = cleanedSrc
+		}
+		if len(cleanedDst) > 0 {
+			entry["ip_cidr"] = cleanedDst
+		}
+		if len(cleanedDom) > 0 {
+			entry["domain_suffix"] = cleanedDom
+		}
+		if len(cleanedRS) > 0 {
+			entry["rule_set"] = cleanedRS
+		}
+		built = append(built, entry)
+	}
+	routeMap["rules"] = built
+	routeMap["final"] = finalOutbound
+	cfg["route"] = routeMap
+	ms := m.loadMetaUnlocked()
+	ms.Rules = savedMetaRules
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+func extractStringSlice(v any) []string {
+	raw, ok := v.([]any)
+	if !ok {
+		if s, ok2 := v.([]string); ok2 {
+			return append([]string(nil), s...)
+		}
+		return nil
+	}
+	var out []string
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func cleanCIDRs(raw []string) ([]string, error) {
+	var cleaned []string
+	for _, c := range raw {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if !strings.Contains(c, "/") {
+			c += "/32"
+		}
+		if _, _, err := net.ParseCIDR(c); err != nil {
+			return nil, fmt.Errorf("无效 IP/CIDR: %q", c)
+		}
+		cleaned = append(cleaned, c)
+	}
+	return cleaned, nil
+}
+
+func cleanDomainSuffixes(raw []string) ([]string, error) {
+	var cleaned []string
+	for _, d := range raw {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" {
+			continue
+		}
+		d = strings.TrimPrefix(d, "*.")
+		d = strings.TrimPrefix(d, ".")
+		d = strings.TrimSuffix(d, ".")
+		if d == "" || strings.ContainsAny(d, " \t\r\n/:*") || !strings.Contains(d, ".") {
+			return nil, fmt.Errorf("无效域名后缀: %q", d)
+		}
+		cleaned = append(cleaned, d)
+	}
+	return cleaned, nil
+}
+
+var validRuleSetTagRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+func cleanRuleSets(raw []string) ([]string, error) {
+	var cleaned []string
+	seen := map[string]bool{}
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		s = strings.TrimSuffix(s, ".srs")
+		if s == "" {
+			continue
+		}
+		if !validRuleSetTagRe.MatchString(s) {
+			return nil, fmt.Errorf("无效规则集名称: %q (仅支持字母、数字、-、_)", s)
+		}
+		if !seen[s] {
+			seen[s] = true
+			cleaned = append(cleaned, s)
+		}
+	}
+	return cleaned, nil
+}
+
+// AssignDevice routes a single client IP (/32) to the chosen outbound, updating or inserting after destination rules.
+func (m *Manager) AssignDevice(ipStr, outbound string) error {
+	ipStr = strings.TrimSpace(ipStr)
+	if net.ParseIP(ipStr) == nil {
+		return fmt.Errorf("无效 IP 地址: %q", ipStr)
+	}
+	cidr := ipStr + "/32"
+	_, rules, finalOb, err := m.ExtractSummary()
+	if err != nil {
+		return err
+	}
+	updated := false
+	var nextRules []RuleSpec
+	for _, r := range rules {
+		if len(r.SourceIPCIDR) == 1 && len(r.IPCIDR) == 0 && len(r.DomainSuffix) == 0 && len(r.RuleSet) == 0 && r.SourceIPCIDR[0] == cidr {
+			if !updated {
+				nextRules = append(nextRules, RuleSpec{SourceIPCIDR: []string{cidr}, Outbound: outbound, Enabled: boolPtr(true), Note: r.Note})
+				updated = true
+			}
+			continue
+		}
+		nextRules = append(nextRules, r)
+	}
+	if !updated {
+		insertIdx := 0
+		for insertIdx < len(nextRules) && (len(nextRules[insertIdx].IPCIDR) > 0 || len(nextRules[insertIdx].DomainSuffix) > 0 || len(nextRules[insertIdx].RuleSet) > 0) && len(nextRules[insertIdx].SourceIPCIDR) == 0 {
+			insertIdx++
+		}
+		newRule := RuleSpec{SourceIPCIDR: []string{cidr}, Outbound: outbound, Enabled: boolPtr(true)}
+		withInserted := make([]RuleSpec, 0, len(nextRules)+1)
+		withInserted = append(withInserted, nextRules[:insertIdx]...)
+		withInserted = append(withInserted, newRule)
+		withInserted = append(withInserted, nextRules[insertIdx:]...)
+		nextRules = withInserted
+	}
+	return m.SaveRules(nextRules, finalOb)
+}
+
+func hasInboundTag(rule map[string]any, tag string) bool {
+	inb, ok := rule["inbound"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range inb {
+		if s, _ := item.(string); s == tag {
+			return true
+		}
+	}
+	return false
+}
+
+// GetLocalOutbound returns the outbound assigned to S8 phone's own desktop apps (s8-local-tproxy).
+func (m *Manager) GetLocalOutbound() (string, error) {
+	cfg, err := m.LoadRaw()
+	if err != nil {
+		return "direct", err
+	}
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		if rawRules, ok := routeMap["rules"].([]any); ok {
+			for _, item := range rawRules {
+				if rm, ok := item.(map[string]any); ok && hasInboundTag(rm, "s8-local-tproxy") {
+					if ob, _ := rm["outbound"].(string); ob != "" {
+						return ob, nil
+					}
+				}
+			}
+		}
+	}
+	return "direct", nil
+}
+
+// SetLocalOutbound updates the outbound for S8 phone's own desktop apps (s8-local-tproxy) and hot-reloads.
+func (m *Manager) SetLocalOutbound(outbound string) error {
+	outbound = strings.TrimSpace(outbound)
+	if outbound == "" {
+		return fmt.Errorf("未指定出口节点")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	obs := extractOutboundList(cfg)
+	foundOb := false
+	for _, ob := range obs {
+		if t, _ := ob["tag"].(string); t == outbound {
+			foundOb = true
+			break
+		}
+	}
+	if !foundOb {
+		return fmt.Errorf("出口节点 %q 不存在", outbound)
+	}
+	routeMap, ok := cfg["route"].(map[string]any)
+	if !ok {
+		routeMap = map[string]any{"auto_detect_interface": true}
+	}
+	var nextRules []any
+	updated := false
+	if rawRules, ok := routeMap["rules"].([]any); ok {
+		for _, item := range rawRules {
+			if rm, ok := item.(map[string]any); ok && hasInboundTag(rm, "s8-local-tproxy") {
+				rm["action"] = "route"
+				rm["outbound"] = outbound
+				updated = true
+			}
+			nextRules = append(nextRules, item)
+		}
+	}
+	if !updated {
+		nextRules = append(nextRules, map[string]any{
+			"inbound":  []string{"s8-local-tproxy"},
+			"action":   "route",
+			"outbound": outbound,
+		})
+	}
+	routeMap["rules"] = nextRules
+	cfg["route"] = routeMap
+	ms := m.loadMetaUnlocked()
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+func isReservedPort(p int) bool {
+	switch p {
+	case 53, 5353, 8090, 9090, 12345, 12346, 15353:
+		return true
+	}
+	return p >= 30000 && p <= 32999
+}
+
+// applyConfigWithSyncUnlocked reconciles xray xhttp bridges, sing-box mixed inbounds, route rule ordering,
+// NormalizeStoredConfig upgrades stored VMess outbounds using "auto"/empty security to "aes-128-gcm",
+// ensures per-source DNS servers/rules match route rules, and syncs sing-box only when changes are detected.
+func (m *Manager) NormalizeStoredConfig() (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return false, err
+	}
+	obs := extractOutboundList(cfg)
+	changed := normalizeVMessOutbounds(obs)
+	if changed {
+		cfg["outbounds"] = obs
+	}
+	beforeDNS, _ := json.Marshal(cfg["dns"])
+	syncDNSDetour(cfg, obs)
+	afterDNS, _ := json.Marshal(cfg["dns"])
+	if string(beforeDNS) != string(afterDNS) {
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	ms := m.loadMetaUnlocked()
+	if err := m.applyConfigWithSyncUnlocked(cfg, ms); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func normalizeVMessOutbounds(obs []map[string]any) bool {
+	changed := false
+	for _, ob := range obs {
+		if ob == nil {
+			continue
+		}
+		if tp, _ := ob["type"].(string); !strings.EqualFold(tp, "vmess") {
+			continue
+		}
+		rawSec, _ := ob["security"].(string)
+		normSec := uri.NormalizeVMessSecurity(rawSec)
+		if rawSec != normSec {
+			ob["security"] = normSec
+			changed = true
+		}
+	}
+	return changed
+}
+
+// applyConfigWithSyncUnlocked ensures rules, multi-port mixed inbounds, xray-xhttp bridge, DNS detour,
+// validates both configs, restarts xray first if needed, reloads sing-box, and persists metadata.
+func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) error {
+	obs := extractOutboundList(cfg)
+	if normalizeVMessOutbounds(obs) {
+		cfg["outbounds"] = obs
+	}
+	syncProxyGroups(cfg, &ms)
+	obs = extractOutboundList(cfg)
+	obByTag := map[string]map[string]any{}
+	for _, ob := range obs {
+		if t, _ := ob["tag"].(string); t != "" {
+			obByTag[t] = ob
+		}
+	}
+	for tag := range ms.Ports {
+		if obByTag[tag] == nil {
+			delete(ms.Ports, tag)
+		}
+	}
+	for tag := range ms.XrayNodes {
+		if obByTag[tag] == nil {
+			delete(ms.XrayNodes, tag)
+		}
+	}
+	for tag := range ms.TestResults {
+		if obByTag[tag] == nil {
+			delete(ms.TestResults, tag)
+		}
+	}
+
+	// 1. Build Xray bridge config for xhttp nodes and point corresponding sing-box socks outbounds to it
+	xrayCfg, hasXray := m.buildXrayConfig(obs, &ms)
+	if m.XrayConfigPath != "" {
+		if hasXray {
+			xRaw, err := json.MarshalIndent(xrayCfg, "", "  ")
+			if err != nil {
+				return err
+			}
+			xRaw = append(xRaw, '\n')
+			xTmp := strings.TrimSuffix(m.XrayConfigPath, ".json") + ".tmp.json"
+			if err := os.WriteFile(xTmp, xRaw, 0600); err != nil {
+				return err
+			}
+			defer os.Remove(xTmp)
+			if m.XrayBin != "" {
+				cmd := exec.Command(m.XrayBin, "run", "-test", "-format", "json", "-c", xTmp)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					return fmt.Errorf("xray 配置校验失败: %v (%s)", err, strings.TrimSpace(string(out)))
+				}
+			}
+			if err := os.Rename(xTmp, m.XrayConfigPath); err != nil {
+				return err
+			}
+			_ = os.Chmod(m.XrayConfigPath, 0600)
+			if err := m.reloadXrayUnlocked(true); err != nil {
+				return err
+			}
+		} else {
+			_ = m.reloadXrayUnlocked(false)
+			_ = os.Remove(m.XrayConfigPath)
+		}
+	}
+
+	// 2. Sync sing-box mixed inbounds (keep core inbounds, replace mixed-*)
+	type portBinding struct {
+		tag  string
+		port int
+	}
+	var bindings []portBinding
+	for tag, p := range ms.Ports {
+		if p > 0 && obByTag[tag] != nil {
+			bindings = append(bindings, portBinding{tag: tag, port: p})
+		}
+	}
+	sort.Slice(bindings, func(i, j int) bool {
+		if bindings[i].port != bindings[j].port {
+			return bindings[i].port < bindings[j].port
+		}
+		return bindings[i].tag < bindings[j].tag
+	})
+
+	var nextInbounds []any
+	for _, im := range extractMapSlice(cfg["inbounds"]) {
+		itag, _ := im["tag"].(string)
+		if strings.HasPrefix(itag, "mixed-") {
+			continue
+		}
+		nextInbounds = append(nextInbounds, im)
+	}
+	for _, b := range bindings {
+		nextInbounds = append(nextInbounds, map[string]any{
+			"type":        "mixed",
+			"tag":         fmt.Sprintf("mixed-%d", b.port),
+			"listen":      "0.0.0.0",
+			"listen_port": b.port,
+		})
+	}
+	cfg["inbounds"] = nextInbounds
+
+	// 3. Reorder route rules: hijack-dns -> sniff -> dns -> mixed-<port> rules -> ip_cidr / source_ip_cidr -> s8-local-tproxy
+	routeMap, ok := cfg["route"].(map[string]any)
+	if !ok {
+		routeMap = map[string]any{"auto_detect_interface": true}
+	}
+	var headSysRules []any
+	var userRules []any
+	var localRule any
+	for _, rm := range extractMapSlice(routeMap["rules"]) {
+		_, hasSrc := rm["source_ip_cidr"]
+		_, hasDst := rm["ip_cidr"]
+		_, hasDom := rm["domain_suffix"]
+		_, hasRS := rm["rule_set"]
+		if hasSrc || hasDst || hasDom || hasRS {
+			userRules = append(userRules, rm)
+			continue
+		}
+		if hasInboundPrefix(rm, "mixed-") {
+			continue
+		}
+		if hasInboundTag(rm, "s8-local-tproxy") {
+			localRule = rm
+			continue
+		}
+		headSysRules = append(headSysRules, rm)
+	}
+	var orderedRules []any
+	orderedRules = append(orderedRules, headSysRules...)
+	for _, b := range bindings {
+		orderedRules = append(orderedRules, map[string]any{
+			"inbound":  []string{fmt.Sprintf("mixed-%d", b.port)},
+			"action":   "route",
+			"outbound": b.tag,
+		})
+	}
+	orderedRules = append(orderedRules, userRules...)
+	if localRule != nil {
+		orderedRules = append(orderedRules, localRule)
+	}
+	routeMap["rules"] = orderedRules
+	cfg["route"] = routeMap
+
+	syncSelectorGroup(cfg, obs, ms.Groups)
+	syncDNSDetour(cfg, obs)
+	if err := syncRouteRuleSets(cfg, m.ConfigPath); err != nil {
+		return err
+	}
+	if err := m.validateWriteReloadUnlocked(cfg); err != nil {
+		return err
+	}
+	if err := m.saveMetaUnlocked(ms); err != nil {
+		return err
+	}
+	if !m.suppressNotify {
+		go m.notifyChange("config_updated")
+	}
+	return nil
+}
+
+func syncRouteRuleSets(cfg map[string]any, configPath string) error {
+	routeMap, ok := cfg["route"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var tags []string
+	seen := map[string]bool{}
+	for _, rm := range extractMapSlice(routeMap["rules"]) {
+		for _, tag := range extractStringSlice(rm["rule_set"]) {
+			tag = strings.TrimSpace(tag)
+			if tag != "" && !seen[tag] {
+				seen[tag] = true
+				tags = append(tags, tag)
+			}
+		}
+	}
+	if len(tags) == 0 {
+		delete(routeMap, "rule_set")
+		return nil
+	}
+	baseDir := filepath.Dir(configPath)
+	defs := make([]map[string]any, 0, len(tags))
+	for _, tag := range tags {
+		srsPath := filepath.Join(baseDir, tag+".srs")
+		if _, err := os.Stat(srsPath); err != nil {
+			return fmt.Errorf("缺少规则集文件 %s: %w", srsPath, err)
+		}
+		defs = append(defs, map[string]any{
+			"tag":    tag,
+			"type":   "local",
+			"format": "binary",
+			"path":   filepath.ToSlash(srsPath),
+		})
+	}
+	routeMap["rule_set"] = defs
+	return nil
+}
+
+func hasInboundPrefix(rule map[string]any, prefix string) bool {
+	inb, ok := rule["inbound"].([]any)
+	if !ok {
+		if inbS, ok2 := rule["inbound"].([]string); ok2 {
+			for _, s := range inbS {
+				if strings.HasPrefix(s, prefix) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, item := range inb {
+		if s, _ := item.(string); strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) buildXrayConfig(obs []map[string]any, ms *MetaStore) (map[string]any, bool) {
+	usedBridge := map[int]bool{}
+	type xItem struct {
+		tag        string
+		ob         map[string]any
+		spec       XrayNodeSpec
+		bridgePort int
+	}
+	var items []xItem
+	for _, ob := range obs {
+		tag, _ := ob["tag"].(string)
+		spec, ok := ms.XrayNodes[tag]
+		if !ok || spec.Outbound == nil {
+			continue
+		}
+		bp := 0
+		if extPort := ms.Ports[tag]; extPort >= 20000 && extPort <= 29999 {
+			cand := extPort + 10000
+			if !usedBridge[cand] {
+				bp = cand
+				usedBridge[bp] = true
+			}
+		}
+		items = append(items, xItem{tag: tag, ob: ob, spec: spec, bridgePort: bp})
+	}
+	if len(items) == 0 {
+		return nil, false
+	}
+	nextFallback := 31000
+	for i := range items {
+		if items[i].bridgePort == 0 {
+			for usedBridge[nextFallback] {
+				nextFallback++
+			}
+			items[i].bridgePort = nextFallback
+			usedBridge[nextFallback] = true
+		}
+		items[i].ob["type"] = "socks"
+		items[i].ob["server"] = "127.0.0.1"
+		items[i].ob["server_port"] = items[i].bridgePort
+	}
+
+	var xInbounds []map[string]any
+	var xOutbounds []map[string]any
+	var xRules []map[string]any
+	for i, it := range items {
+		inTag := fmt.Sprintf("xin-%d", it.bridgePort)
+		outTag := fmt.Sprintf("xout-%d", i+1)
+		xInbounds = append(xInbounds, map[string]any{
+			"tag":      inTag,
+			"listen":   "127.0.0.1",
+			"port":     it.bridgePort,
+			"protocol": "socks",
+			"settings": map[string]any{"auth": "noauth", "udp": true},
+		})
+		xob := map[string]any{}
+		for k, v := range it.spec.Outbound {
+			xob[k] = v
+		}
+		xob["tag"] = outTag
+		xOutbounds = append(xOutbounds, xob)
+		xRules = append(xRules, map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{inTag},
+			"outboundTag": outTag,
+		})
+	}
+	xRules = append([]map[string]any{
+		{"type": "field", "inboundTag": []string{"xray-dns"}, "outboundTag": "xray-direct"},
+	}, xRules...)
+	xOutbounds = append(xOutbounds, map[string]any{
+		"tag":      "xray-direct",
+		"protocol": "freedom",
+	})
+	return map[string]any{
+		"log": map[string]any{"loglevel": "warning"},
+		"dns": map[string]any{
+			"tag":           "xray-dns",
+			"queryStrategy": "UseIPv4",
+			"servers":       []map[string]any{{"address": "127.0.0.1", "port": 15353}},
+		},
+		"inbounds":  xInbounds,
+		"outbounds": xOutbounds,
+		"routing": map[string]any{
+			"domainStrategy": "AsIs",
+			"rules":          xRules,
+		},
+	}, true
+}
+
+func (m *Manager) reloadXrayUnlocked(start bool) error {
+	if m.XrayBin == "" {
+		return nil
+	}
+	if m.XrayPIDFile != "" {
+		if b, err := os.ReadFile(m.XrayPIDFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Signal(syscall.SIGTERM)
+					time.Sleep(150 * time.Millisecond)
+					_ = p.Kill()
+				}
+			}
+		}
+		_ = os.Remove(m.XrayPIDFile)
+	}
+	_ = exec.Command("killall", filepath.Base(m.XrayBin)).Run()
+	if !start {
+		return nil
+	}
+	time.Sleep(150 * time.Millisecond)
+	logPath := m.XrayLogPath
+	if logPath == "" {
+		logPath = "/data/local/tmp/s8-xray.log"
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("无法打开 xray 日志文件: %w", err)
+	}
+	defer logFile.Close()
+	devNull, _ := os.Open(os.DevNull)
+	if devNull != nil {
+		defer devNull.Close()
+	}
+	cmd := exec.Command(m.XrayBin, "run", "-c", m.XrayConfigPath)
+	cmd.Stdin = devNull
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动 xray 失败: %w", err)
+	}
+	pid := cmd.Process.Pid
+	go func() { _ = cmd.Wait() }()
+	if m.XrayPIDFile != "" {
+		_ = os.WriteFile(m.XrayPIDFile, []byte(strconv.Itoa(pid)+"\n"), 0644)
+	}
+	time.Sleep(350 * time.Millisecond)
+	return nil
+}
+
+func extractMapSlice(v any) []map[string]any {
+	var res []map[string]any
+	switch raw := v.(type) {
+	case []any:
+		for _, item := range raw {
+			if m, ok := item.(map[string]any); ok {
+				res = append(res, m)
+			}
+		}
+	case []map[string]any:
+		res = append(res, raw...)
+	}
+	return res
+}
+
+func extractOutboundList(cfg map[string]any) []map[string]any {
+	return extractMapSlice(cfg["outbounds"])
+}
+
+func syncProxyGroups(cfg map[string]any, ms *MetaStore) {
+	obs := extractOutboundList(cfg)
+	validNode := map[string]bool{}
+	indexByTag := map[string]int{}
+	for i, ob := range obs {
+		t, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if t == "" {
+			continue
+		}
+		indexByTag[t] = i
+		if tp != "selector" && tp != "urltest" && tp != "block" {
+			validNode[t] = true
+		}
+	}
+	for i := range ms.Groups {
+		g := ms.Groups[i].Normalized()
+		var members []string
+		seen := map[string]bool{}
+		for _, mem := range g.Members {
+			if validNode[mem] && !seen[mem] {
+				seen[mem] = true
+				members = append(members, mem)
+			}
+		}
+		if len(members) == 0 {
+			members = []string{"direct"}
+		}
+		g.Members = members
+		if g.Current == "" || !seen[g.Current] {
+			g.Current = members[0]
+		}
+		ms.Groups[i] = g
+
+		selOb := map[string]any{
+			"type":                        "selector",
+			"tag":                         g.Tag,
+			"outbounds":                   members,
+			"default":                     g.Current,
+			"interrupt_exist_connections": false,
+		}
+		if idx, ok := indexByTag[g.Tag]; ok {
+			obs[idx] = selOb
+		} else {
+			indexByTag[g.Tag] = len(obs)
+			obs = append(obs, selOb)
+		}
+	}
+	cfg["outbounds"] = obs
+}
+
+// syncSelectorGroup keeps built-in "manual-select" or "auto-select" groups synchronized while preserving custom groups.
+func syncSelectorGroup(cfg map[string]any, obs []map[string]any, customGroups []ProxyGroupSpec) {
+	customTags := map[string]bool{}
+	for _, g := range customGroups {
+		customTags[g.Tag] = true
+	}
+	var proxyTags []string
+	for _, ob := range obs {
+		tp, _ := ob["type"].(string)
+		tag, _ := ob["tag"].(string)
+		if tag != "" && tp != "direct" && tp != "block" && tp != "selector" && tp != "urltest" {
+			proxyTags = append(proxyTags, tag)
+		}
+	}
+	if len(proxyTags) == 0 {
+		proxyTags = []string{"direct"}
+	}
+	for _, ob := range obs {
+		tp, _ := ob["type"].(string)
+		tag, _ := ob["tag"].(string)
+		if customTags[tag] {
+			continue
+		}
+		if tp == "urltest" {
+			ob["outbounds"] = proxyTags
+		} else if tp == "selector" {
+			var sel []string
+			for _, o := range obs {
+				if ot, _ := o["type"].(string); ot == "urltest" {
+					if t, _ := o["tag"].(string); t != "" {
+						sel = append(sel, t)
+					}
+				}
+			}
+			sel = append(sel, proxyTags...)
+			sel = append(sel, "direct")
+			ob["outbounds"] = sel
+		}
+	}
+	cfg["outbounds"] = obs
+}
+
+const managedDNSServerPrefix = "dns-ob-"
+
+// syncDNSDetour ensures remote DNS servers keep pointing to an existing outbound after node/rule edits,
+// and creates per-outbound DNS servers/rules so each source_ip_cidr device resolves DNS via its own outbound.
+func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
+	dnsMap, ok := cfg["dns"].(map[string]any)
+	if !ok {
+		return
+	}
+	origServers := extractMapSlice(dnsMap["servers"])
+	if len(origServers) == 0 {
+		return
+	}
+	validTags := map[string]bool{}
+	firstProxy := ""
+	for _, ob := range obs {
+		tag, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if tag == "" {
+			continue
+		}
+		validTags[tag] = true
+		if firstProxy == "" && tp != "direct" && tp != "block" && tp != "selector" && tp != "urltest" {
+			firstProxy = tag
+		}
+	}
+	fallback := firstProxy
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		if f, _ := routeMap["final"].(string); f != "" && f != "direct" && f != "block" && validTags[f] {
+			fallback = f
+		}
+	}
+
+	hasDirectDNS := false
+	var remoteSrv map[string]any
+	remoteDetour := ""
+	var nextServers []any
+	for _, srv := range origServers {
+		tag, _ := srv["tag"].(string)
+		if strings.HasPrefix(tag, managedDNSServerPrefix) {
+			// Rebuild managed per-outbound DNS servers from active route rules below.
+			continue
+		}
+		if tag == "dns-direct" {
+			hasDirectDNS = true
+		}
+		detour, hasDetour := srv["detour"].(string)
+		if hasDetour || tag == "dns-remote" {
+			if detour == "" || !validTags[detour] {
+				if fallback != "" {
+					srv["detour"] = fallback
+					detour = fallback
+				} else {
+					delete(srv, "detour")
+					detour = ""
+				}
+			}
+		}
+		if tag == "dns-remote" {
+			remoteSrv = srv
+			remoteDetour = detour
+		}
+		nextServers = append(nextServers, srv)
+	}
+
+	dnsFinal, _ := dnsMap["final"].(string)
+	addedByOutbound := map[string]string{}
+	ensureServerForOutbound := func(ob string) string {
+		if ob == "direct" {
+			if hasDirectDNS {
+				return "dns-direct"
+			}
+			return ""
+		}
+		if ob == "" || ob == "block" || !validTags[ob] {
+			return ""
+		}
+		if remoteSrv != nil && remoteDetour == ob {
+			return "dns-remote"
+		}
+		if existing, ok := addedByOutbound[ob]; ok {
+			return existing
+		}
+		srvTag := managedDNSServerPrefix + ob
+		clone := map[string]any{
+			"type":   "tcp",
+			"server": "8.8.8.8",
+		}
+		if remoteSrv != nil {
+			clone = map[string]any{}
+			for k, v := range remoteSrv {
+				clone[k] = v
+			}
+		}
+		clone["tag"] = srvTag
+		clone["detour"] = ob
+		nextServers = append(nextServers, clone)
+		addedByOutbound[ob] = srvTag
+		return srvTag
+	}
+	targetTagForOutbound := func(ob string) string {
+		if ob == "direct" {
+			if hasDirectDNS {
+				return "dns-direct"
+			}
+			return ""
+		}
+		if ob == "" || ob == "block" || !validTags[ob] {
+			return ""
+		}
+		if remoteSrv != nil && remoteDetour == ob {
+			return "dns-remote"
+		}
+		return managedDNSServerPrefix + ob
+	}
+
+	var dnsRules []map[string]any
+	var directDomains []string
+	seenDom := map[string]bool{}
+	type srcDNSRule struct {
+		cidrs     []string
+		outbound  string
+		targetTag string
+	}
+	var srcRules []srcDNSRule
+
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		for _, rm := range extractMapSlice(routeMap["rules"]) {
+			ob, _ := rm["outbound"].(string)
+			doms := extractStringSlice(rm["domain_suffix"])
+			if hasDirectDNS && ob == "direct" {
+				for _, d := range doms {
+					if d != "" && !seenDom[d] {
+						seenDom[d] = true
+						directDomains = append(directDomains, d)
+					}
+				}
+			}
+			srcs := extractStringSlice(rm["source_ip_cidr"])
+			dsts := extractStringSlice(rm["ip_cidr"])
+			rsets := extractStringSlice(rm["rule_set"])
+			if len(srcs) > 0 && len(dsts) == 0 && len(doms) == 0 && len(rsets) == 0 {
+				if tgt := targetTagForOutbound(ob); tgt != "" {
+					srcRules = append(srcRules, srcDNSRule{
+						cidrs:     srcs,
+						outbound:  ob,
+						targetTag: tgt,
+					})
+				}
+			}
+		}
+	}
+
+	// Trim trailing source_ip_cidr rules that already match dns.final so configs stay minimal
+	// while preserving earlier rules that prevent shadowing by broader subsequent rules.
+	for len(srcRules) > 0 && dnsFinal != "" && srcRules[len(srcRules)-1].targetTag == dnsFinal {
+		srcRules = srcRules[:len(srcRules)-1]
+	}
+
+	if hasDirectDNS && len(directDomains) > 0 {
+		dnsRules = append(dnsRules, map[string]any{
+			"domain_suffix": directDomains,
+			"server":        "dns-direct",
+		})
+	}
+	for _, sr := range srcRules {
+		srvTag := ensureServerForOutbound(sr.outbound)
+		if srvTag == "" {
+			continue
+		}
+		dnsRules = append(dnsRules, map[string]any{
+			"source_ip_cidr": sr.cidrs,
+			"server":         srvTag,
+		})
+	}
+
+	dnsMap["servers"] = nextServers
+	if len(dnsRules) > 0 {
+		dnsMap["rules"] = dnsRules
+	} else {
+		delete(dnsMap, "rules")
+	}
+}
+
+func (m *Manager) validateWriteReloadUnlocked(cfg map[string]any) error {
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	tmpPath := m.ConfigPath + ".tmp"
+	if err := os.WriteFile(tmpPath, raw, 0600); err != nil {
+		return err
+	}
+	defer os.Remove(tmpPath)
+
+	if m.SingBoxBin != "" {
+		cmd := exec.Command(m.SingBoxBin, "check", "-c", tmpPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("sing-box 配置校验失败: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	bakPath := m.ConfigPath + ".bak"
+	if cur, err := os.ReadFile(m.ConfigPath); err == nil {
+		_ = os.WriteFile(bakPath, cur, 0600)
+	}
+	if err := os.Rename(tmpPath, m.ConfigPath); err != nil {
+		return err
+	}
+	_ = os.Chmod(m.ConfigPath, 0600)
+	return m.reloadSingBoxUnlocked()
+}
+
+func (m *Manager) reloadSingBoxUnlocked() error {
+	if m.SingBoxBin == "" {
+		return nil
+	}
+	if m.PIDFile != "" {
+		if b, err := os.ReadFile(m.PIDFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Signal(syscall.SIGTERM)
+					time.Sleep(250 * time.Millisecond)
+					_ = p.Kill()
+				}
+			}
+		}
+	}
+	binName := filepath.Base(m.SingBoxBin)
+	_ = exec.Command("killall", binName).Run()
+	time.Sleep(300 * time.Millisecond)
+
+	logPath := m.LogPath
+	if logPath == "" {
+		logPath = "/data/local/tmp/s8-gateway.log"
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("无法打开 sing-box 日志文件: %w", err)
+	}
+	defer logFile.Close()
+
+	devNull, _ := os.Open(os.DevNull)
+	if devNull != nil {
+		defer devNull.Close()
+	}
+
+	cmd := exec.Command(m.SingBoxBin, "run", "-c", m.ConfigPath)
+	cmd.Stdin = devNull
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("重启 sing-box 失败: %w", err)
+	}
+	pid := cmd.Process.Pid
+	go func() { _ = cmd.Wait() }()
+	if m.PIDFile != "" {
+		_ = os.WriteFile(m.PIDFile, []byte(strconv.Itoa(pid)+"\n"), 0644)
+	}
+	time.Sleep(500 * time.Millisecond)
+	return nil
+}
+
+type TestResult struct {
+	Tag       string `json:"tag"`
+	OK        bool   `json:"ok"`
+	LatencyMs int64  `json:"latency_ms"`
+	ExitIP    string `json:"exit_ip,omitempty"`
+	Error     string `json:"error,omitempty"`
+	TestedAt  string `json:"tested_at,omitempty"`
+}
+
+func (m *Manager) SaveTestResult(res TestResult) {
+	if res.Tag == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	ms.TestResults[res.Tag] = res
+	_ = m.saveMetaUnlocked(ms)
+}
+
+// TestOutbound starts an ephemeral sing-box SOCKS5 instance and fetches api.ipify.org through the target outbound.
+func (m *Manager) TestOutbound(tag string) (res TestResult) {
+	res = TestResult{Tag: tag}
+	defer func() {
+		if res.TestedAt == "" {
+			res.TestedAt = time.Now().Format("01-02 15:04:05")
+		}
+		m.SaveTestResult(res)
+	}()
+	cfg, err := m.LoadRaw()
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	obs := extractOutboundList(cfg)
+	if normalizeVMessOutbounds(obs) {
+		cfg["outbounds"] = obs
+	}
+	var target map[string]any
+	for _, ob := range obs {
+		if t, _ := ob["tag"].(string); t == tag {
+			target = ob
+			break
+		}
+	}
+	if target == nil {
+		res.Error = "未找到节点: " + tag
+		return res
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	remoteSrv := map[string]any{"type": "tcp", "tag": "dns-probe", "server": "8.8.8.8"}
+	dnsFinal := "dns-probe"
+	if tag == "direct" {
+		dnsFinal = "dns-direct"
+	} else {
+		remoteSrv["detour"] = tag
+	}
+	testCfg := map[string]any{
+		"log": map[string]any{"level": "error"},
+		"dns": map[string]any{
+			"servers": []map[string]any{
+				{"type": "udp", "tag": "dns-direct", "server": "223.5.5.5"},
+				remoteSrv,
+			},
+			"final": dnsFinal,
+		},
+		"inbounds": []map[string]any{
+			{"type": "socks", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": port},
+		},
+		"outbounds": []map[string]any{target},
+		"route": map[string]any{
+			"auto_detect_interface":   true,
+			"default_mark":            255,
+			"default_domain_resolver": "dns-direct",
+			"final":                   tag,
+		},
+	}
+	if tp, _ := target["type"].(string); tp == "selector" || tp == "urltest" {
+		if tp == "selector" {
+			ms := m.LoadMeta()
+			for _, g := range ms.Groups {
+				if g.Tag == tag && g.Current != "" {
+					target["default"] = g.Current
+					break
+				}
+			}
+		}
+		testCfg["outbounds"] = obs
+	}
+
+	tmpDir := os.TempDir()
+	if _, err := os.Stat(tmpDir); err != nil {
+		if m.LogPath != "" {
+			tmpDir = filepath.Dir(m.LogPath)
+		} else {
+			tmpDir = filepath.Dir(m.ConfigPath)
+		}
+	}
+	tmpFile, err := os.CreateTemp(tmpDir, "s8-probe-*.json")
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(tmpPath)
+
+	raw, _ := json.Marshal(testCfg)
+	if err := os.WriteFile(tmpPath, raw, 0600); err != nil {
+		res.Error = err.Error()
+		return res
+	}
+
+	cmd := exec.Command(m.SingBoxBin, "run", "-c", tmpPath)
+	if err := cmd.Start(); err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	}()
+
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	deadline := time.Now().Add(2500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c, err := net.DialTimeout("tcp", proxyAddr, 150*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	start := time.Now()
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Dial: func(network, addr string) (net.Conn, error) {
+				return dialSOCKS5(proxyAddr, addr, 5*time.Second)
+			},
+		},
+	}
+	probeURLs := []string{"http://api.ipify.org", "http://api64.ipify.org"}
+	if tag == "direct" {
+		probeURLs = []string{"http://ip.3322.net", "http://myip.ipip.net", "http://api.ipify.org"}
+	}
+	var resp *http.Response
+	var body []byte
+	for _, u := range probeURLs {
+		resp, err = client.Get(u)
+		if err != nil {
+			continue
+		}
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, 256))
+		_ = resp.Body.Close()
+		if resp.StatusCode == 200 {
+			if ipStr := extractProbeIP(string(body)); ipStr != "" {
+				res.LatencyMs = time.Since(start).Milliseconds()
+				res.OK = true
+				res.ExitIP = ipStr
+				return res
+			}
+		}
+	}
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Error = err.Error()
+	} else if resp != nil {
+		res.Error = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	} else {
+		res.Error = "探测失败"
+	}
+	return res
+}
+
+var ipv4TokenRe = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+
+func extractProbeIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if net.ParseIP(s) != nil {
+		return s
+	}
+	if m := ipv4TokenRe.FindString(s); m != "" && net.ParseIP(m) != nil {
+		return m
+	}
+	return ""
+}
+
+func dialSOCKS5(proxyAddr, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	conn, err := net.DialTimeout("tcp", proxyAddr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	host, portStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	// Greeting: VER=5, NMETHODS=1, NO AUTH=0
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	var authResp [2]byte
+	if _, err := io.ReadFull(conn, authResp[:]); err != nil || authResp[0] != 0x05 || authResp[1] != 0x00 {
+		_ = conn.Close()
+		return nil, fmt.Errorf("SOCKS5 握手失败")
+	}
+	// Connect with domain name (ATYP=0x03) so DNS resolves inside sing-box outbound
+	req := make([]byte, 0, 7+len(host))
+	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
+	req = append(req, host...)
+	req = append(req, byte(port>>8), byte(port))
+	if _, err := conn.Write(req); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	r := bufio.NewReader(conn)
+	var hdr [4]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil || hdr[1] != 0x00 {
+		_ = conn.Close()
+		return nil, fmt.Errorf("SOCKS5 连接目标失败 (rep=%d)", hdr[1])
+	}
+	switch hdr[3] {
+	case 0x01:
+		var skip [6]byte
+		_, _ = io.ReadFull(r, skip[:])
+	case 0x03:
+		l, _ := r.ReadByte()
+		skip := make([]byte, int(l)+2)
+		_, _ = io.ReadFull(r, skip)
+	case 0x04:
+		var skip [18]byte
+		_, _ = io.ReadFull(r, skip[:])
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}

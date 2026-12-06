@@ -1,0 +1,98 @@
+name: CI & Magisk Module Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Vet & Test
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Cross-compile s8-panel (linux/arm64)
+        run: |
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/s8-panel .
+          file dist/s8-panel
+          ls -lh dist/s8-panel
+
+      - name: Upload s8-panel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: s8-panel-linux-arm64
+          path: dist/s8-panel
+
+  release:
+    needs: test-and-build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download compiled s8-panel
+        uses: actions/download-artifact@v4
+        with:
+          name: s8-panel-linux-arm64
+          path: dist
+
+      - name: Package Magisk Module ZIP (with sing-box + xray + geoip-cn.srs)
+        env:
+          SING_BOX_VER: "1.13.21"
+          XRAY_VER: "26.2.6"
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          STAGE="dist/magisk_stage"
+          mkdir -p "$STAGE"
+          cp -r magisk-module/* "$STAGE/"
+          cp dist/s8-panel "$STAGE/s8-panel"
+          chmod 755 "$STAGE/s8-panel" "$STAGE/service.sh" "$STAGE/uninstall.sh" "$STAGE/customize.sh"
+
+          # Stamp release version into module.prop
+          sed -i "s/^version=.*/version=${TAG}/" "$STAGE/module.prop"
+
+          # Fetch sing-box linux-arm64
+          curl -fSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VER}/sing-box-${SING_BOX_VER}-linux-arm64.tar.gz" -o /tmp/sing-box.tar.gz
+          tar -xzf /tmp/sing-box.tar.gz -C /tmp
+          cp "/tmp/sing-box-${SING_BOX_VER}-linux-arm64/sing-box" "$STAGE/sing-box"
+          chmod 755 "$STAGE/sing-box"
+
+          # Fetch Xray-core linux-arm64
+          curl -fSL "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VER}/Xray-linux-arm64-v8a.zip" -o /tmp/xray.zip
+          unzip -oq /tmp/xray.zip xray -d "$STAGE"
+          chmod 755 "$STAGE/xray"
+
+          # Fetch geoip-cn.srs rule-set
+          curl -fSL "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs" -o "$STAGE/geoip-cn.srs"
+
+          # Build flashable Magisk ZIP
+          OUT_ZIP="dist/android-usb-gateway-magisk-${TAG}.zip"
+          (cd "$STAGE" && zip -r9 "../android-usb-gateway-magisk-${TAG}.zip" .)
+          (cd dist && sha256sum "s8-panel" "android-usb-gateway-magisk-${TAG}.zip" > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/android-usb-gateway-magisk-${{ github.ref_name }}.zip
+            dist/s8-panel
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

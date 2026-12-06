@@ -1,0 +1,83 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns_direct",
+        "type": "udp",
+        "server": "223.5.5.5",
+        "server_port": 53
+      },
+      {
+        "tag": "dns_remote",
+        "type": "udp",
+        "server": "8.8.8.8",
+        "server_port": 53
+      }
+    ],
+    "rules": [
+      {
+        "domain_suffix": [".cn"],
+        "server": "dns_direct"
+      }
+    ],
+    "final": "dns_direct",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    {
+      "type": "tproxy",
+      "tag": "s8-tproxy",
+      "listen": "0.0.0.0",
+      "listen_port": 12345,
+      "tcp_fast_open": false,
+      "udp_fragment": true
+    },
+    {
+      "type": "tproxy",
+      "tag": "s8-local-tproxy",
+      "listen": "0.0.0.0",
+      "listen_port": 12346,
+      "tcp_fast_open": false,
+      "udp_fragment": true
+    },
+    {
+      "type": "direct",
+      "tag": "dns-in",
+      "listen": "0.0.0.0",
+      "listen_port": 15353
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "default_mark": 255,
+    "auto_detect_interface": true,
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ],
+    "final": "direct"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090"
+    }
+  }
+}

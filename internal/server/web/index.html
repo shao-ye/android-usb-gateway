@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>S8 透明代理网关控制台</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="healthDot"></span>
+      <div>
+        <h1>S8 透明代理网关</h1>
+        <small id="subStatus">正在连接网关...</small>
+      </div>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="overview">概览与设备分配</button>
+      <button class="tab" data-tab="nodes">节点管理</button>
+      <button class="tab" data-tab="groups">代理组</button>
+      <button class="tab" data-tab="rules">分流规则</button>
+      <button class="tab" data-tab="sync">云端备份与恢复</button>
+      <button class="tab" data-tab="live">实时连接与日志</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- 概览与设备分配 -->
+    <section id="tab-overview" class="panel">
+      <div class="cards">
+        <div class="card">
+          <div class="card-label">sing-box 状态</div>
+          <div class="card-val" id="stSingBox">-</div>
+        </div>
+        <div class="card">
+          <div class="card-label">RNDIS 网关接口</div>
+          <div class="card-val" id="stRndis">-</div>
+        </div>
+        <div class="card">
+          <div class="card-label">S8 Wi-Fi IP (WLAN)</div>
+          <div class="card-val" id="stWlan">-</div>
+        </div>
+        <div class="card">
+          <div class="card-label">兜底出口 (final)</div>
+          <div class="card-val" id="stFinal">-</div>
+        </div>
+        <div class="card">
+          <div class="card-label">电池与保护模式</div>
+          <div class="card-val" id="stBattery">-</div>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="box-head">
+          <h2>接入设备与出口分配</h2>
+          <div class="actions">
+            <button class="btn" onclick="openAddDeviceModal()">+ 手动分配 IP</button>
+            <button class="btn secondary" onclick="refreshAll()">刷新</button>
+          </div>
+        </div>
+        <p class="hint">修改任意设备的出口节点后，会自动校验 <code>sing-box check</code> 并热重载生效。</p>
+        <table>
+          <thead>
+            <tr>
+              <th>设备 IP</th>
+              <th>备注 / 主机名</th>
+              <th>在线状态 / MAC</th>
+              <th>当前生效出口</th>
+              <th>切换出口</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="devicesBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 节点管理 -->
+    <section id="tab-nodes" class="panel hidden">
+      <div class="box">
+        <div class="box-head">
+          <h2>代理节点与多端口映射（BitBrowser 可直连 192.168.42.129:端口）</h2>
+          <div class="actions">
+            <button class="btn" onclick="openImportModal()">+ 批量导入链接</button>
+            <button class="btn secondary" onclick="openNodeEditor(null)">+ 新建 / 编辑 JSON</button>
+            <button class="btn secondary" onclick="autoAssignPorts()">自动分配端口 (20001+)</button>
+            <button class="btn secondary" onclick="testAllNodes()">测试全部延迟</button>
+          </div>
+        </div>
+        <p class="hint">为节点分配独立端口后，S8 会同时开放 <code>SOCKS5 / HTTP (mixed)</code> 监听（仅限 <code>192.168.42.x</code> 与回环访问），可用于 BitBrowser 多窗口分 IP；<code>vless-xhttp</code> 节点自动由 <code>xray</code> 内核承载。</p>
+        <table>
+          <thead>
+            <tr>
+              <th>节点名称 (tag)</th>
+              <th>协议类型</th>
+              <th>服务器地址</th>
+              <th>BitBrowser 端口 (mixed)</th>
+              <th>连通性 / 延迟</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="nodesBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 代理组 -->
+    <section id="tab-groups" class="panel hidden">
+      <div class="box">
+        <div class="box-head">
+          <h2>智能代理组（多维评分 + 无感热切换）</h2>
+          <div class="actions">
+            <button class="btn" onclick="openGroupModal(null)">+ 新建代理组</button>
+            <button class="btn secondary" onclick="evaluateAllGroups()">立即全部评估</button>
+            <button class="btn secondary" onclick="loadGroups()">刷新状态</button>
+          </div>
+        </div>
+        <p class="hint">在「概览」或「分流规则」中将设备/规则出口选为对应代理组后，后台会定期通过 Clash API 探测成员节点（综合成功率、平均延迟与抖动），故障时秒级熔断切换、稳定期粘性防抖，且<strong>不重启 sing-box、不断开已有连接</strong>。</p>
+        <div id="groupsList"></div>
+      </div>
+    </section>
+
+    <!-- 分流规则 -->
+    <section id="tab-rules" class="panel hidden">
+      <div class="box">
+        <div class="box-head">
+          <h2>分流规则（自上而下匹配，支持域名、目标 IP、规则集直连与源 IP 分流）</h2>
+          <div class="actions">
+            <button class="btn secondary" onclick="addRuleRow('domain')">+ 添加域名规则</button>
+            <button class="btn secondary" onclick="addRuleRow('dst')">+ 添加目标 IP 规则</button>
+            <button class="btn secondary" onclick="addRuleRow('ruleset')">+ 添加规则集</button>
+            <button class="btn secondary" onclick="addRuleRow('src')">+ 添加源 IP 规则</button>
+            <button id="saveRulesBtn" class="btn" onclick="saveRules()">保存并应用规则</button>
+          </div>
+        </div>
+        <div class="final-row">
+          <label>未匹配任何规则时的默认出口 (<code>final</code>)：</label>
+          <select id="finalSelect" onchange="markRulesDirty(-1)"></select>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>顺序</th>
+              <th>启用</th>
+              <th>备注</th>
+              <th>匹配类型</th>
+              <th>域名后缀 / IP / CIDR / 规则集（多个用逗号分隔）</th>
+              <th>目标出口</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="rulesBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 云端备份与恢复 -->
+    <section id="tab-sync" class="panel hidden">
+      <div class="box">
+        <div class="box-head">
+          <h2>云端账号与多设备同步（账号密码直登 · 端到端加密 · 多账号隔离）</h2>
+          <div class="actions">
+            <button class="btn secondary" onclick="testCloudSync()">测试连通</button>
+            <button class="btn secondary" onclick="openRegisterModal()">注册新账号</button>
+            <button id="syncChangePwdBtn" class="btn secondary hidden" onclick="openChangePwdModal()">修改密码</button>
+            <button id="syncLogoutBtn" class="btn danger hidden" onclick="logoutCloudAccount()">退出登录</button>
+          </div>
+        </div>
+        <div id="syncStatusBar" class="sync-status-bar">正在读取同步状态...</div>
+
+        <div class="sync-grid">
+          <div class="form-row">
+            <label>云端同步完整地址（自建 Cloudflare Worker 域名，例如 <code>https://sync.example.com</code>）</label>
+            <input id="syncEndpoint" placeholder="https://sync.example.com" />
+          </div>
+          <div class="form-row">
+            <label>本机设备名称 (<code>profile</code>，同账号下多台设备按此区分)</label>
+            <input id="syncProfile" placeholder="s8-main（字母/数字/下划线/连字符）" />
+          </div>
+        </div>
+
+        <div id="syncLoginBox" class="sync-grid" style="margin-top:4px">
+          <div class="form-row">
+            <label>云端账号（3-32 位字母/数字/下划线/连字符）</label>
+            <input id="syncUsername" placeholder="例如 shaosl" autocomplete="username" />
+          </div>
+          <div class="form-row">
+            <label>账号密码（同时用于登录鉴权与本地 AES-256-GCM 端到端加密）</label>
+            <div style="display:flex;gap:8px">
+              <input id="syncPassword" type="password" placeholder="输入账号密码" autocomplete="current-password" style="flex:1" />
+              <button class="btn" onclick="loginCloudAccount()" style="white-space:nowrap">登录并连接</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sync-auto-row" style="margin-top:8px">
+          <label class="chk" style="margin:0"><input type="checkbox" id="syncAutoChk" checked /> 配置变更后自动防抖上传到云端</label>
+          <span class="hint" style="margin:0">防抖：</span>
+          <input id="syncDebounce" type="number" min="5" max="600" value="30" style="width:72px" />
+          <span class="hint" style="margin:0">秒</span>
+          <button class="btn secondary sm" onclick="saveSyncSettings()">保存地址与设备设置</button>
+        </div>
+        <p class="hint" style="margin-top:8px">使用说明：无需保存任何配置串或 Token。重装 S8 或换新机后，输入自己的 <strong>账号 + 密码</strong> 登录，即可直接看到并一键恢复自己账号下的全部设备配置；不同账号的数据在云端完全隔离，互不可见。</p>
+      </div>
+
+      <div class="box">
+        <div class="box-head">
+          <h2>立即备份 & 本地离线导入/导出</h2>
+          <div class="actions">
+            <button class="btn secondary" onclick="exportLocalBackup(true)">导出加密备份文件</button>
+            <button class="btn secondary" onclick="exportLocalBackup(false)">导出明文 JSON</button>
+            <button class="btn secondary" onclick="triggerLocalImport()">从本地文件恢复</button>
+            <input type="file" id="localImportFile" accept=".json,application/json" style="display:none" onchange="onLocalImportFileChange(event)" />
+          </div>
+        </div>
+        <div class="sync-upload-row">
+          <input id="syncNoteInput" placeholder="可选：输入本次备份备注（如：新增日本节点 / 调整 YOYO 规则）" style="flex:1;min-width:220px" />
+          <label class="chk" style="margin:0"><input type="checkbox" id="syncForceChk" /> 强制新建版本</label>
+          <button class="btn" onclick="uploadCloudSnapshot()">立即加密上传到云端</button>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="box-head">
+          <h2>当前账号的云端历史快照（每设备最多保留 15 个版本）</h2>
+          <div class="actions">
+            <label style="font-size:13px;color:var(--muted)">查看设备：</label>
+            <select id="syncBrowseProfile" onchange="loadCloudSnapshots()" style="min-width:160px"></select>
+            <button class="btn secondary" onclick="loadCloudOverview()">刷新云端列表</button>
+            <button class="btn" onclick="restoreCloudSnapshot('latest')">一键恢复该设备最新版</button>
+          </div>
+        </div>
+        <p class="hint">恢复前会自动备份当前配置到 <code>*.pre-restore.bak</code>，先本地解密并校验 SHA-256，再执行 <code>xray -test</code> 与 <code>sing-box check</code>，校验失败自动回滚，不会拉崩网关。</p>
+        <table>
+          <thead>
+            <tr>
+              <th>快照 ID / 时间</th>
+              <th>触发方式</th>
+              <th>备注</th>
+              <th>配置内容摘要</th>
+              <th>大小 / SHA-256</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="syncSnapshotsBody">
+            <tr><td colspan="6" class="hint">请先登录云端账号以查看历史备份</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 管理员：邀请码与账号管理（仅管理员账号可见） -->
+      <div id="syncAdminBox" class="box hidden">
+        <div class="box-head">
+          <h2>管理员：邀请码与账号管理</h2>
+          <div class="actions">
+            <button class="btn secondary" onclick="loadAdminPanel()">刷新邀请码与账号</button>
+          </div>
+        </div>
+        <p class="hint">管理员生成的邀请码可用于新账号注册；普通账号看不到此区域，且云端 API 强制校验管理员权限。管理员同样无法解密其他用户的配置密文。</p>
+        <div class="sync-upload-row" style="margin-bottom:12px">
+          <input id="invCodeInput" placeholder="自定义邀请码（留空自动生成 S8-XXXX-XXXX）" style="width:250px" />
+          <input id="invNoteInput" placeholder="备注（如：给朋友张三）" style="flex:1;min-width:160px" />
+          <select id="invMaxUses" style="width:110px">
+            <option value="1" selected>限用 1 次</option>
+            <option value="3">限用 3 次</option>
+            <option value="5">限用 5 次</option>
+            <option value="10">限用 10 次</option>
+            <option value="0">不限次数</option>
+          </select>
+          <select id="invExpiresHours" style="width:110px">
+            <option value="24">24 小时有效</option>
+            <option value="168" selected>7 天有效</option>
+            <option value="720">30 天有效</option>
+            <option value="0">永不过期</option>
+          </select>
+          <button class="btn" onclick="createAdminInvite()">+ 生成邀请码</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>邀请码</th>
+              <th>状态</th>
+              <th>使用情况 / 注册账号</th>
+              <th>有效期</th>
+              <th>备注</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="adminInvitesBody">
+            <tr><td colspan="6" class="hint">暂无邀请码，点击「+ 生成邀请码」创建</td></tr>
+          </tbody>
+        </table>
+
+        <h3 style="margin:18px 0 8px;font-size:15px">已注册账号一览</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>账号</th>
+              <th>角色</th>
+              <th>已备份设备数</th>
+              <th>来源邀请码</th>
+              <th>注册时间</th>
+            </tr>
+          </thead>
+          <tbody id="adminUsersBody">
+            <tr><td colspan="5" class="hint">加载中...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 实时连接与日志 -->
+    <section id="tab-live" class="panel hidden">
+      <div class="box">
+        <div class="box-head">
+          <h2>Clash API 实时连接</h2>
+          <div class="actions">
+            <span class="traffic-badge" id="clashTraffic">上行 - / 下行 -</span>
+            <button class="btn secondary" onclick="loadClashConnections()">刷新连接</button>
+            <button class="btn danger" onclick="closeAllConnections()">断开全部</button>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>源地址</th>
+              <th>目标地址</th>
+              <th>链路 / 出口</th>
+              <th>规则</th>
+              <th>流量 (上/下)</th>
+            </tr>
+          </thead>
+          <tbody id="connBody"></tbody>
+        </table>
+      </div>
+
+      <div class="box">
+        <div class="box-head">
+          <h2>s8-gateway 运行日志</h2>
+          <button class="btn secondary" onclick="loadLogs()">刷新日志</button>
+        </div>
+        <pre class="log-view" id="logView">加载中...</pre>
+      </div>
+    </section>
+  </main>
+
+  <!-- 批量导入弹窗 -->
+  <div id="importModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>批量导入代理链接</h3>
+      <p class="hint">支持每行一条 <code>vless://</code>（含 <code>xhttp</code>）、<code>vmess://</code>、<code>trojan://</code>、<code>ss://</code>、<code>hysteria2://</code>、<code>tuic://</code> 链接：</p>
+      <textarea id="importText" rows="7" placeholder="vless://...&#10;vmess://...&#10;trojan://...&#10;ss://...&#10;hysteria2://...&#10;tuic://..."></textarea>
+      <label class="chk"><input type="checkbox" id="importReplace" checked /> 同名节点覆盖更新（同批次重名自动编号）</label>
+      <label class="chk"><input type="checkbox" id="importAutoPort" checked /> 自动分配 BitBrowser 端口（20001 起）</label>
+      <div class="modal-foot">
+        <button class="btn secondary" onclick="closeModals()">取消</button>
+        <button class="btn" onclick="submitImport()">解析并应用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 节点 JSON 编辑弹窗 -->
+  <div id="nodeModal" class="modal hidden">
+    <div class="modal-card">
+      <h3 id="nodeModalTitle">编辑节点 JSON</h3>
+      <textarea id="nodeJsonText" rows="14"></textarea>
+      <div class="modal-foot">
+        <button class="btn secondary" onclick="closeModals()">取消</button>
+        <button class="btn" onclick="submitNodeJson()">校验并保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 手动分配 IP 弹窗 -->
+  <div id="devModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>按设备 IP 分配出口</h3>
+      <div class="form-row"><label>设备 IP（如 192.168.42.10）</label><input id="devIpInput" /></div>
+      <div class="form-row"><label>备注名称（可选）</label><input id="devAliasInput" placeholder="例如 Windows 10 x64 2" /></div>
+      <div class="form-row"><label>分配出口节点</label><select id="devOutboundSelect"></select></div>
+      <div class="modal-foot">
+        <button class="btn secondary" onclick="closeModals()">取消</button>
+        <button class="btn" onclick="submitDeviceModal()">保存并应用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 代理组编辑弹窗 -->
+  <div id="groupModal" class="modal hidden">
+    <div class="modal-card">
+      <h3 id="groupModalTitle">新建代理组</h3>
+      <div class="form-row"><label>代理组名称（如 代理组A）</label><input id="grpTagInput" placeholder="代理组A" /></div>
+      <div class="form-row">
+        <label>评估策略</label>
+        <select id="grpStrategySelect">
+          <option value="stable">粘性稳态优先（推荐：成功率65% + 延迟25% + 抖动10%，防止频繁换IP）</option>
+          <option value="latency">低延迟优先（成功率45% + 延迟45% + 抖动10%）</option>
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px">
+        <div class="form-row"><label>探测周期 (秒)</label><input id="grpIntervalInput" type="number" min="15" value="60" /></div>
+        <div class="form-row"><label>连续失败熔断 (次)</label><input id="grpFailInput" type="number" min="1" value="2" /></div>
+        <div class="form-row"><label>防抖冷却期 (秒)</label><input id="grpCooldownInput" type="number" min="0" value="300" /></div>
+        <div class="form-row"><label>领先切换阈值 (%)</label><input id="grpMarginInput" type="number" min="5" value="25" /></div>
+      </div>
+      <label class="chk"><input type="checkbox" id="grpEnabledChk" checked /> 启用后台自动评估与热切换</label>
+      <div class="form-row" style="margin-top:10px">
+        <label>选择成员节点（勾选放入该代理组的节点）</label>
+        <div id="grpMembersBox" class="member-grid"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn secondary" onclick="closeModals()">取消</button>
+        <button class="btn" onclick="submitGroupModal()">保存并生效</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 注册新账号弹窗 -->
+  <div id="registerModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>注册新云端账号</h3>
+      <p class="hint">仅首次注册需要填写邀请码；注册后在任意设备上只需输入「账号 + 密码」即可登录备份与恢复。</p>
+      <div class="form-row"><label>账号名（3-32 位字母/数字/下划线/连字符）</label><input id="regUsername" placeholder="例如 shaosl" /></div>
+      <div class="form-row"><label>设置密码（至少 6 位，兼作端到端加密密码）</label><input id="regPassword" type="password" placeholder="请设置好记且安全的密码" /></div>
+      <div class="form-row"><label>确认密码</label><input id="regPassword2" type="password" placeholder="再次输入密码" /></div>
+      <div class="form-row"><label>注册邀请码</label><input id="regInviteCode" placeholder="输入服务端 INVITE_CODE" /></div>
+      <div class="modal-foot">
+        <button class="btn secondary" onclick="closeModals()">取消</button>
+        <button class="btn" onclick="submitRegisterAccount()">注册并登录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 修改密码弹窗 -->
+  <div id="changePwdModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>修改当前账号密码</h3>
+      <p class="hint">修改密码后会自动用新密码重新加密并上传一份当前最新备份到云端。</p>
+      <div class="form-row"><label>当前旧密码</label><input id="chgOldPwd" type="password" placeholder="输入当前密码" /></div>
+      <div class="form-row"><label>新密码（至少 6 位）</label><input id="chgNewPwd" type="password" placeholder="输入新密码" /></div>
+      <div class="form-row"><label>确认新密码</label><input id="chgNewPwd2" type="password" placeholder="再次输入新密码" /></div>
+      <div class="modal-foot">
+        <button class="btn secondary" onclick="closeModals()">取消</button>
+        <button class="btn" onclick="submitChangePassword()">确认修改并重加密备份</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="loadingOverlay" class="loading-overlay hidden">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <span id="loadingText">正在处理...</span>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
