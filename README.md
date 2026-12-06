@@ -25,6 +25,10 @@
 ### 核心特性
 
 - **即插即用 USB RNDIS / NCM 透明网关**：通过 Magisk / KernelSU / APatch 模块常驻看门狗自动维持 USB 网络共享、固定虚拟 MAC (`02:42:42:00:00:01` / `02`) 与网关 IP (`192.168.42.129/24`)，PC 插线即走全局/分流透明代理，拔线即恢复。
+- **按接入设备独立分配出口（宿主机 + 多虚拟机 + 手机本机硬件级隔离）**：
+  - **多虚拟机一机多 IP 透明隔离**：在 Windows / Linux 宿主机上把多台 VMware / Hyper-V / VirtualBox 虚拟机网卡桥接到手机 USB 网卡，分配同网段不同静态 IP（如宿主机 `192.168.42.252`、虚拟机 A `192.168.42.10`、虚拟机 B `192.168.42.11`，网关/DNS 均填 `192.168.42.129`），即可在首页为每台机器**单独指定不同代理节点、智能代理组或 `direct` 直连**。
+  - **系统级全协议零配置**：所有虚拟机与宿主机内部无需安装任何代理客户端，TCP/UDP 全流量透明走各自指定出口，彻底隔离环境；支持自动 ARP 发现、**「+ 手动分配 IP」提前预配未开机设备**、自定义备注，以及实时在线状态与活跃连接数监控。
+  - **手机本机独立出口（零 `VpnService` 冲突）**：首页同时独立接管手机自身桌面应用（`uid ≥ 10000`，经内核 `TPROXY :12346`），可随时与电脑/虚拟机分开切换为直连或指定节点，不占用 Android VPN 通道。
 - **单机多端口独立出口（Mixed：SOCKS5 + HTTP，免本机代理软件）**：
   - 在「节点管理」中可为**任意节点、智能代理组或 `direct` 直连**一键自动分配（`20001+`）或自定义独立监听端口，**同一端口同时兼容 SOCKS5 与 HTTP 协议**，点击「复制」即可直填使用。
   - **与全局透明代理并行互不干扰**：电脑默认流量继续走 USB `TPROXY` 分流，而 BitBrowser / AdsPower / HubStudio 等指纹浏览器各窗口、虚拟机或脚本只需填入 `192.168.42.129:对应端口` 即可各自独占不同出口 IP，无需在电脑上运行任何代理软件。
@@ -54,6 +58,11 @@
 - **TWRP 离线 USB 流式整机备份 / 恢复**：内置 PowerShell 自动化脚本，绕过 Android 9 `ext4 RO_COMPAT_QUOTA` 限制（`-o ro,noload` 只读挂载 + 8 核 `pigz` USB 直写 PC 硬盘 + `SHA256SUMS.txt` 校验）。
 
 ### 界面预览
+
+> **首页「概览与设备分配」（见顶部主图）典型玩法**：
+> 1. **宿主机 + 多台虚拟机各自独立出口 IP**：将 VMware / Hyper-V / VirtualBox 虚拟机网卡桥接到手机 USB 网卡并配置不同静态 IP（如 `.252` / `.10` / `.11`，网关与 DNS 统一填 `192.168.42.129`），在首页列表中为每台机器分别选定出口（例如宿主机走「美国代理组」、Win10 虚拟机走「日本节点」、另一台走 `direct` 直连），点击 **「保存生效」** 自动校验并热重载。
+> 2. **未开机提前预配 & 备注管理**：点击 **「+ 手动分配 IP」** 可为尚未启动的虚拟机提前绑定好出口与备注，开机即生效；列表实时展示每台设备的在线状态、MAC 地址与活跃连接数。
+> 3. **手机本机独立分流**：第一行「本机」可直接切换手机自身桌面应用的出口（`direct` 或任意节点/代理组），与 USB 下挂的电脑、虚拟机完全互不影响。
 
 #### 节点管理与多端口映射（SOCKS5 / HTTP 独立端口 + 延迟测速）
 
@@ -244,6 +253,10 @@ Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9�
 ### Highlights
 
 - **Plug-and-Play USB RNDIS / NCM Transparent Gateway**: A persistent Magisk / KernelSU / APatch watchdog maintains USB tethering, pins the virtual MAC (`02:42:42:00:00:01` / `02`) and gateway IP (`192.168.42.129/24`), and routes connected PCs/VMs cleanly through `iptables TPROXY`.
+- **Per-Device Transparent Egress Assignment (Host + Multiple VMs + Phone Isolated)**:
+  - **One Host, Multiple VMs, Independent Egress IPs**: Bridge VMware / Hyper-V / VirtualBox VMs to the phone's USB adapter on `192.168.42.0/24` with distinct static IPs (e.g. host `.252`, VM-A `.10`, VM-B `.11`; gateway & DNS `192.168.42.129`) and assign each machine its own node, Smart Proxy Group, or `direct` egress directly from the Overview dashboard — zero in-guest proxy software, full TCP/UDP transparent isolation.
+  - **Auto-Discovery + Pre-Provisioning**: Automatically detects connected devices via ARP with live online state, MAC address, and active connection counts; supports **"+ Manual Assign IP"** to pre-configure offline VMs with custom labels before boot.
+  - **Independent Phone Local Routing (Zero `VpnService` Conflict)**: Routes the Android device's own user apps (`uid ≥ 10000`) through kernel `TPROXY :12346` with its own independent outbound selector, without occupying Android's VPN slot.
 - **Per-Node & Per-Group Multi-Port Egress (`mixed` SOCKS5 + HTTP)**:
   - Assign a dedicated `mixed` port (`20001+`, one-click auto-assign or custom) to **any node, smart proxy group, or `direct`** — each port speaks both SOCKS5 and HTTP simultaneously and binds exclusively to the USB subnet (`192.168.42.129`) & loopback.
   - Runs **in parallel with USB `TPROXY`** without interfering with system-wide routing: ideal for **antidetect browsers** (BitBrowser, AdsPower, HubStudio — one unique egress IP per profile with zero desktop proxy client), VMs, or CLI tools (`curl -x socks5h://192.168.42.129:20001 https://ip.sb`).
