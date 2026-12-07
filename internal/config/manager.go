@@ -1939,6 +1939,8 @@ func (m *Manager) NormalizeStoredConfig() (bool, error) {
 	}
 	beforeDNS, _ := json.Marshal(cfg["dns"])
 	msNorm := m.loadMetaUnlocked()
+	m.writeCellularConfUnlocked(msNorm.Cellular)
+	m.writeBlockedMACsFileUnlocked(msNorm)
 	syncDNSDetour(cfg, obs, msNorm.Cellular, msNorm.Ports)
 	afterDNS, _ := json.Marshal(cfg["dns"])
 	if string(beforeDNS) != string(afterDNS) {
@@ -2134,6 +2136,7 @@ func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) 
 		return err
 	}
 	m.writeCellularConfUnlocked(ms.Cellular)
+	m.writeBlockedMACsFileUnlocked(ms)
 	if err := m.saveMetaUnlocked(ms); err != nil {
 		return err
 	}

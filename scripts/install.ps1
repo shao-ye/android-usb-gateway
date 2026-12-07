@@ -13,7 +13,7 @@
 .EXAMPLE
   .\scripts\install.ps1 -DryRun
   .\scripts\install.ps1
-  .\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.1.0.zip
+  .\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.4.1.zip
   irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/install.ps1 | iex
 #>
 param(
@@ -312,7 +312,7 @@ function Invoke-InteractiveCloudRestore() {
     }
     if ($restResp.ok) {
       $sm = $restResp.summary
-      Write-Ok ("云端恢复成功！已恢复 节点={0}, 规则={1}, 设备={2}, 独立端口={3}，网关已自动热重载！" -f $sm.node_count, $sm.rule_count, $sm.device_count, $sm.port_count)
+      Write-Ok ("云端恢复成功！已恢复 节点={0}, 规则={1}, 代理组={2}, 设备={3}，网关已自动热重载！" -f $sm.nodes, $sm.rules, $sm.groups, $sm.devices)
     } else {
       Write-Err "云端恢复返回失败: $($restResp.error)"
     }

@@ -4,7 +4,7 @@ ui_print "- Installing Android USB RNDIS Transparent Gateway"
 OLD_MOD="/data/adb/modules/s8_gateway"
 
 # Preserve existing user configs on upgrade
-for cfg in s8-gateway.json s8-xray.json s8-panel-meta.json s8-sync.json exempt-packages.txt; do
+for cfg in s8-gateway.json s8-xray.json s8-panel-meta.json s8-sync.json exempt-packages.txt s8-cellular.conf s8-blocked-macs.txt; do
   if [ -f "$OLD_MOD/$cfg" ] && [ ! -f "$MODPATH/$cfg" ]; then
     ui_print "- Preserving existing $cfg"
     cp -af "$OLD_MOD/$cfg" "$MODPATH/$cfg"
