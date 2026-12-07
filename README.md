@@ -12,6 +12,10 @@
 
 </div>
 
+---
+
+## 中文
+
 **不用买软路由、不用刷 OpenWrt 旁路由——把闲置的已 Root 安卓手机用一根 USB 线插上电脑，直接替代一台 OpenWrt 透明代理路由器。**
 
 - **插线即上网、即透明代理，拔线即恢复**：不用改动家里主路由器，也不用往电脑或虚拟机里装任何代理客户端；手机通过 USB 网卡直接接管电脑及多台桥接虚拟机的全部路由、防污染 DNS 与规则分流，且每台机器可各自指定不同出口 IP。
@@ -20,10 +24,6 @@
 > 技术栈：纯 Go 标准库 Web 控制面（零第三方依赖，单 `linux/arm64` 静态二进制 + 内置 Mozilla Root CA）+ `sing-box` + `Xray` sidecar，零 Android `VpnService` 冲突。
 
 ![Web 控制台界面截图](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel.png)
-
----
-
-## 中文
 
 ### 一图看懂核心玩法
 
