@@ -59,9 +59,10 @@
   - **批量导入与真连接测速**：一键批量导入 `vless://`、`vmess://`、`hysteria2://`、`tuic://`、`ss://`、`trojan://` 链接，支持单节点/全量真连接延迟与出口 IP 探测。
   - **实时连接与流量监控**：反代本机 Clash API（`127.0.0.1:9090`），实时查看连接明细、上下行速率与日志。
   - **面板内一键检查与在线热升级**：直接在 Web 控制台检查 GitHub Releases 最新版本，提供「仅升级面板 (~7 MB，3 秒热重启不断网)」与「全量升级含内核 (~32 MB)」两档模式，升级前强制校验 `SHA256SUMS.txt`、ARM64 ELF 头与 `sing-box check`，保留全部个人配置。
-- **零知识端到端加密云同步（Cloudflare Workers + KV）**：
-  - 「账号 + 密码」双派生零知识架构（本地 gzip + AES-256-GCM 加密，服务端无法解密任何节点与配置）。
-  - 支持管理员动态生成/停用/删除邀请码、多账号完全隔离、每账号多设备（`profile`）各保留最近 15 个版本、变更防抖自动备份与本地加密文件导入/导出。
+- **零知识端到端加密云同步 & 邀请码多账号体系（Cloudflare Workers + KV）**：
+  - **换机 / 重装秒级无损恢复**：不用手动保管配置文件或复杂 Token，刷好新手机后输入 **账号 + 密码** 登录，即可拉取名下所有设备的最近 15 个版本一键恢复（自动校验 `xray -test` 与 `sing-box check`，失败自动回滚）。
+  - **既可复用默认服务，也可自建当管理员**：省事可直接填入默认云同步地址凭邀请码注册使用；更在意数据自主权时，用 Cloudflare 免费额度 3 分钟部署自有同步域名即可成为**管理员**，通过**发放/停用/限次邀请码**严格控制哪些小号或朋友可以注册接入。
+  - **真·零知识端到端加密**：所有节点与规则在手机本地先经密码派生密钥做 `gzip + AES-256-GCM` 加密再上传，云端只存密文——**服务端和管理员均无法解密任何用户的配置**，多账号完全隔离，同时支持离线本地加密/明文文件导入导出。
 - **24/7 长期通电硬件保护**：自动启用三星 `store_mode=1` 零售护电模式（电量维持 60%~70% 不断电防鼓包），附可选横屏 AOD 桌面时钟解锁脚本。
 - **TWRP 离线 USB 流式整机备份 / 恢复**：内置 PowerShell 自动化脚本，绕过 Android 9 `ext4 RO_COMPAT_QUOTA` 限制（`-o ro,noload` 只读挂载 + 8 核 `pigz` USB 直写 PC 硬盘 + `SHA256SUMS.txt` 校验）。
 
@@ -97,6 +98,15 @@
 #### 零知识云端备份恢复 & 管理员邀请码管理
 
 ![云端备份恢复与邀请码管理](https://image.5202021.xyz/api/rfile/android-usb-gateway-sync.png)
+
+> **设计初衷与两种用法**：
+> - **为什么做这个功能**：闲置手机 24/7 当软路由，最怕遇到刷机重装、换备用机或误改规则后得重新导入几十条节点。开启云同步后，配置变更会自动防抖加密上传（每台设备保留最近 15 个历史版本），换机后无需保存任何 Token 或文件，直接输入 **账号 + 密码** 即可一键无损恢复。
+> - **方式一 · 复用默认云同步地址（零部署、省心即用）**：在一键部署脚本或面板中直接选用默认云同步地址，使用邀请码注册账号即可立刻开始同步。所有数据都在手机本地先经 `AES-256-GCM` 端到端加密，**即使复用默认/他人搭建的服务端，对方也完全无法解密你的任何节点和配置**。
+> - **方式二 · 用 Cloudflare Workers 免费自建专属地址（自己当管理员，凭邀请码开小号）**：如果更希望数据存在自己的 Cloudflare 账号下（或给多台机器 / 朋友共用），只需 3 分钟部署本仓库的 `cloudflare-worker/worker.js`（免费额度即可）并在面板填入自己的域名：
+>   1. 配置为管理员的账号登录后，底部会自动解锁 **「管理员：邀请码与账号管理」** 面板；
+>   2. 新账号**必须凭管理员发放的邀请码才能注册**（支持自定义邀请码、限制使用次数与有效期、随时停用或删除），彻底杜绝陌生人蹭容量；
+>   3. 管理员既能管理小号/朋友的准入，也同样无法解密其他账号的配置密文，不同账号数据完全隔离。
+> - **离线兜底**：即使不开启任何云同步，也支持在面板一键导出/导入本地加密备份文件或明文 JSON。
 
 ### 架构总览
 
@@ -299,9 +309,10 @@ npx wrangler deploy
   - **Batch URI Import & Real-Connection Probing**: Bulk import `vless://`, `vmess://`, `hysteria2://`, `tuic://`, `ss://`, and `trojan://` URIs with real-connection RTT & exit-IP probing.
   - **Live Connections & Logs**: Proxies the local Clash API (`127.0.0.1:9090`) to inspect active sessions, traffic counters, and gateway logs.
   - **In-Panel 1-Click Update Check & Hot Upgrade**: Checks GitHub Releases directly from the console with **"Upgrade Panel Only (~7 MB, 3s hot restart, zero drop)"** and **"Full Upgrade w/ Cores (~32 MB)"** modes — mandating `SHA256SUMS.txt`, ARM64 ELF header, and `sing-box check` validation while preserving all personal configs.
-- **Zero-Knowledge E2EE Cloud Sync (Cloudflare Workers + KV)**:
-  - Dual-derivation `username + password` architecture with local gzip + AES-256-GCM encryption (the server never sees plaintext nodes or rules).
-  - Supports Admin invite-code generation/toggling/deletion, strict multi-tenant account isolation, multi-device (`profile`) snapshots (up to 15 versions each), debounced auto-backup, and encrypted/plain local file import/export.
+- **Zero-Knowledge E2EE Cloud Sync & Invite-Only Multi-Tenant System (Cloudflare Workers + KV)**:
+  - **Effortless Re-Flash / Device Swap Recovery**: No config files or tokens to store manually — after flashing a new phone, just sign in with **Username + Password** to restore any of the last 15 snapshots per device (with automatic `xray -test` & `sing-box check` rollback protection).
+  - **Reuse Default Endpoint OR Self-Host as Admin**: Use a default/shared sync endpoint immediately with zero setup, or deploy `cloudflare-worker/worker.js` to your own Cloudflare free-tier domain in 3 minutes to become the **Admin** — issuing, limiting, expiring, or revoking **invite codes** so only authorized accounts/friends can register.
+  - **True End-to-End Zero-Knowledge Security**: Every snapshot is locally `gzip + AES-256-GCM` encrypted with keys derived from your password before upload — **neither the server nor any Admin can decrypt another user's nodes or rules**; offline encrypted/plain local file export & import are also built in.
 - **24/7 Battery Protection & Offline TWRP Full Backup**:
   - Automatically enables Samsung retail `store_mode=1` (60%–70% charge cap) to prevent battery swelling (with optional landscape AOD desk-clock script).
   - Built-in PowerShell scripts bypass Android 9 `ext4 RO_COMPAT_QUOTA` (`-o ro,noload` + 8-core `pigz` USB streaming directly to PC storage + `SHA256SUMS.txt` verification).
@@ -338,6 +349,15 @@ npx wrangler deploy
 #### Zero-Knowledge E2EE Cloud Sync & Admin Invite Management
 
 ![Cloud Sync & Admin Invite Management](https://image.5202021.xyz/api/rfile/android-usb-gateway-sync-en.png)
+
+> **Design Intent & Two Ways to Use It**:
+> - **Why It Exists**: Running a spare phone 24/7 as a router means you may eventually re-flash, swap hardware, or break a routing rule — re-importing dozens of nodes manually is painful. Cloud Sync automatically uploads debounced encrypted snapshots (up to 15 versions per device), letting you restore any phone with just your **Username + Password** — no tokens or backup files to track.
+> - **Option 1 · Reuse the Default Sync Endpoint (Zero Setup)**: Pick the default endpoint during one-click install or in the panel and register with an invite code to start syncing immediately. Because everything is encrypted locally with `AES-256-GCM` before leaving the phone, **even on a shared/default server, the operator cannot read any of your nodes or rules**.
+> - **Option 2 · Self-Host on Cloudflare Workers Free Tier (Be Your Own Admin & Gate Sign-Ups with Invites)**: If you prefer full ownership of your encrypted storage (or want to share a private sync hub with extra accounts or friends), deploy `cloudflare-worker/worker.js` to your own domain in ~3 minutes and enter that URL in the panel:
+>   1. Signing in with an Admin account unlocks the bottom **"Admin: Invite Codes & Accounts"** panel;
+>   2. **New accounts can only register with an Admin-issued invite code** (configurable custom code, max uses, expiration, instant disable/delete), preventing unauthorized public sign-ups;
+>   3. Accounts stay strictly isolated and zero-knowledge — even Admins cannot decrypt other users' configs.
+> - **Offline Fallback**: Prefer staying 100% offline? Export or restore encrypted backup files or plain JSON locally at any time.
 
 ### Architecture
 
