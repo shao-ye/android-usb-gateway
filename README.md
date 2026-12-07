@@ -34,7 +34,7 @@ Wi-Fi / 流量 ──▶ 闲置安卓手机（透明代理直接跑在手机上�
 
 ### 一图看懂核心玩法
 
-![Android USB Gateway 一根 USB 线解锁 4 种并发玩法](https://image.5202021.xyz/api/rfile/android-usb-gateway-scenarios-zh.png)
+![Android USB Gateway 一台闲置手机解锁 6 种并发玩法](https://image.5202021.xyz/api/rfile/android-usb-gateway-scenarios-zh-v141.png)
 
 ### 核心特性
 
@@ -296,9 +296,9 @@ Wi-Fi / Cellular ──▶ Spare Android Phone (transparent proxy runs ON the ph
 
 ![Web Control Panel Overview](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel-en-v141.png)
 
-### At a Glance: 4 Concurrent Workflows
+### At a Glance: 6 Concurrent Workflows
 
-![Android USB Gateway 4 Concurrent Workflows Over One USB Cable](https://image.5202021.xyz/api/rfile/android-usb-gateway-scenarios-en.png)
+![Android USB Gateway 6 Concurrent Workflows on One Spare Phone](https://image.5202021.xyz/api/rfile/android-usb-gateway-scenarios-en-v141.png)
 
 ### Highlights
 
