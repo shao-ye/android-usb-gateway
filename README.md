@@ -159,7 +159,7 @@ irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/i
 ```powershell
 .\scripts\install.ps1 -DryRun                              # 仅预检设备、Root、TPROXY，不做任何修改
 .\scripts\install.ps1                                      # 完整一键部署（第 6 步可选：跳过 / 默认云同步地址 / 自定义地址）
-.\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.3.0.zip  # 离线包部署
+.\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.3.2.zip  # 离线包部署
 .\scripts\install.ps1 -Proxy http://127.0.0.1:10808        # 通过本地代理下载 GitHub Release
 ```
 
@@ -216,6 +216,10 @@ npx wrangler deploy
 - 本仓库不包含任何私人代理节点、密钥、Cloudflare KV ID 或设备序列号；请勿将包含个人节点的 `s8-gateway.json` 或 `cloudflare-worker/wrangler.toml` 提交到公开仓库（均已加入 `.gitignore`）。
 - 可通过创建 `/data/adb/modules/s8_gateway/exempt-packages.txt`（每行一个 Android 包名）动态豁免不需要走透明代理的本机应用。
 
+### 开源许可与内核说明
+
+本项目采用 [MIT License](LICENSE) 开源。`s8-panel` Go 控制面全部基于 Go 标准库实现，并通过外部进程方式调用 `sing-box`（GPL-3.0）与 `Xray-core`（MPL-2.0）；GitHub Actions Release 打包流程会自动拉取上游官方 `sing-box` 与 `Xray-core` 二进制文件以便用户开箱即用。
+
 ### 💬 交流与反馈
 
 欢迎加入 [Telegram 交流群](https://t.me/AndroidUSBGateway)，讨论使用问题、功能建议和版本更新。
@@ -251,9 +255,11 @@ npx wrangler deploy
 
 ## English
 
-Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9–15** `arm64-v8a` device) into a **plug-and-play USB RNDIS/NCM transparent proxy gateway & multi-port egress server** — no desktop proxy client needed and zero Android `VpnService` conflicts.
+Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9–15** `arm64-v8a` device) into a **plug-and-play USB RNDIS/NCM transparent proxy gateway & multi-port egress server** — no desktop proxy client needed and zero Android `VpnService` conflicts, complete with a pure-Go Web control panel, zero-knowledge E2EE cloud sync (Cloudflare Workers + KV), in-panel 1-click hot upgrades, and offline TWRP USB-streaming full-backup scripts.
 
 > Built with pure Go standard library (zero third-party dependencies), statically compiled into a single `linux/arm64` binary with an embedded Mozilla Root CA bundle for strict TLS 1.2+ compatibility on older Android versions.
+
+![Web Control Panel Overview](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel-en.png)
 
 ### At a Glance: 4 Concurrent Workflows
 
@@ -261,82 +267,194 @@ Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9�
 
 ### Highlights
 
-- **Plug-and-Play USB RNDIS / NCM Transparent Gateway**: A persistent Magisk / KernelSU / APatch watchdog maintains USB tethering, pins the virtual MAC (`02:42:42:00:00:01` / `02`) and gateway IP (`192.168.42.129/24`), and routes connected PCs/VMs cleanly through `iptables TPROXY`.
+- **Plug-and-Play USB RNDIS / NCM Transparent Gateway**: A persistent Magisk / KernelSU / APatch watchdog maintains USB tethering, pins the virtual MAC (`02:42:42:00:00:01` / `02`) and gateway IP (`192.168.42.129/24`), and routes connected PCs/VMs cleanly through `iptables TPROXY` — plug in to proxy, unplug to restore.
 - **Per-Device Transparent Egress Assignment (Host + Multiple VMs + Phone Isolated)**:
   - **One Host, Multiple VMs, Independent Egress IPs**: Bridge VMware / Hyper-V / VirtualBox VMs to the phone's USB adapter on `192.168.42.0/24` with distinct static IPs (e.g. host `.252`, VM-A `.10`, VM-B `.11`; gateway & DNS `192.168.42.129`) and assign each machine its own node, Smart Proxy Group, or `direct` egress directly from the Overview dashboard — zero in-guest proxy software, full TCP/UDP transparent isolation.
-  - **Auto-Discovery + Pre-Provisioning**: Automatically detects connected devices via ARP with live online state, MAC address, and active connection counts; supports **"+ Manual Assign IP"** to pre-configure offline VMs with custom labels before boot.
+  - **Auto-Discovery + Pre-Provisioning**: Automatically detects connected devices via ARP with live online state, MAC address, and active connection counts; supports **"+ Assign IP Manually"** to pre-configure offline VMs with custom labels before boot.
   - **Independent Phone Local Routing (Zero `VpnService` Conflict)**: Routes the Android device's own user apps (`uid ≥ 10000`) through kernel `TPROXY :12346` with its own independent outbound selector, without occupying Android's VPN slot.
-- **Per-Node & Per-Group Multi-Port Egress (`mixed` SOCKS5 + HTTP)**:
+- **Per-Node & Per-Group Multi-Port Egress (`mixed` SOCKS5 + HTTP, Zero Desktop Client)**:
   - Assign a dedicated `mixed` port (`20001+`, one-click auto-assign or custom) to **any node, smart proxy group, or `direct`** — each port speaks both SOCKS5 and HTTP simultaneously and binds exclusively to the USB subnet (`192.168.42.129`) & loopback.
   - Runs **in parallel with USB `TPROXY`** without interfering with system-wide routing: ideal for **antidetect browsers** (BitBrowser, AdsPower, HubStudio — one unique egress IP per profile with zero desktop proxy client), VMs, or CLI tools (`curl -x socks5h://192.168.42.129:20001 https://ip.sb`).
-  - **Bind a fixed port to a Smart Proxy Group** so client apps keep a static `192.168.42.129:<port>` endpoint while automatically benefiting from health-scored failover behind the scenes.
-- **Smart Proxy Groups (Multi-Factor Scoring + Hysteresis + Seamless Hot-Failover)**:
-  - Built-in Go scoring engine (`internal/balancer`) evaluates members over a 10-sample sliding window combining **success rate, mean latency, and jitter** — supporting **Sticky Stability** (`65% / 25% / 10%`, default) and **Low Latency** (`45% / 45% / 10%`) modes.
-  - **Circuit-breaker failover + anti-flap hysteresis**: immediately switches away after consecutive failures (default `2`), while cooldown (`300s`) and score-margin (`+25%`) guards prevent noisy flapping on cross-border jitter.
-  - **Zero-downtime switching**: updates the `selector` live via local Clash API **without restarting `sing-box` or dropping active connections**, and can be assigned to devices, routing rules, `final`, or its own dedicated `mixed` port.
-- **Android 9–15 Universal Support**:
-  - Dual-stack USB gadget MAC pinning for both legacy `android_usb` (Android 9) and modern **ConfigFS** (`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}`, Android 10–15).
-  - Auto-detects USB interfaces (`rndis0` / `usb0` / `ncm0`) and upstream WANs (`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`), disables Android 11+ eBPF tether offload (`tether_offload_disabled=1`), and inserts `FORWARD` rules ahead of `tetherctrl_FORWARD`.
+  - **Bind a fixed port to a Smart Proxy Group** (e.g. `192.168.42.129:20010`) so client apps keep a static endpoint while automatically benefiting from health-scored failover behind the scenes.
+  - **USB Subnet Only**: All dedicated ports listen/allow only `192.168.42.0/24` and loopback (never exposed on Wi-Fi LAN); `vless+xhttp` nodes bridged by the Xray sidecar expose the exact same standard port format.
+- **Smart Proxy Groups (Sliding-Window Multi-Factor Scoring + Hysteresis + Hot-Failover)**:
+  - Built-in pure-Go scoring engine (`internal/balancer`) evaluates members over a 10-sample sliding window combining **success rate, mean latency, and jitter** — supporting **Sticky Stability** (`65% / 25% / 10%`, default) and **Low Latency** (`45% / 45% / 10%`) modes.
+  - **Circuit-breaker failover + anti-flap hysteresis**: immediately switches away after consecutive failures (default `2`), while cooldown (`300s`) and score-margin (`+25%`) guards prevent noisy flapping on cross-border jitter; chronically slow or lossy nodes degrade gracefully.
+  - **Zero-downtime switching**: updates the `selector` live via local Clash API **without restarting `sing-box` or dropping active connections**; supports manual **"Use Now"** override with full switch history.
+  - **Usable Everywhere**: Assign a Smart Proxy Group as a device egress, routing rule target, fallback (`final`), or bind it to its own dedicated `mixed` port.
 - **Dual-Core Architecture (`sing-box` + `Xray` sidecar)**:
-  - `sing-box` handles USB & local `TPROXY`, anti-pollution DNS, and multi-port `mixed` egress.
+  - `sing-box` handles USB (`12345`) & local (`12346`) `TPROXY`, anti-pollution DNS (`15353`), and multi-port `mixed` egress.
   - `Xray` sidecar transparently bridges `vless+xhttp` nodes into the exact same panel, speed test, and multi-port workflow.
-- **Embedded Web Control Panel (`http://192.168.42.129:8090`, Bilingual ZH/EN)**:
-  - Instant `中文 | EN` topbar switcher (auto-detects browser locale, remembers preference, zero reload), per-device source-IP routing, bulk URI import (`vless` / `vmess` / `hysteria2` / `tuic` / `ss` / `trojan`), real-connection latency & exit-IP probing, live Clash API monitor, and **one-click in-panel online upgrade** (with mandatory `SHA256SUMS.txt`, ARM64 ELF, and `sing-box check` verification).
+- **Android 9–15 Universal Support (ConfigFS + Multi-NIC Auto-Detection)**:
+  - Dual-stack USB gadget MAC pinning for both legacy `android_usb` (Android 9) and modern **ConfigFS** (`/config/usb_gadget/g1/functions/{rndis.*,ncm.*}`, Android 10–15) with UDC hot-plug detection.
+  - Auto-detects USB interfaces (`rndis0` / `usb0` / `ncm0`) and upstream WANs (`wlan0` / `rmnet_data*` / `ccmni*` / `eth0`), supporting both Windows RNDIS and native USB NCM drivers.
+  - Disables Android 11–15 eBPF tether offload (`tether_offload_disabled=1`), enables `iptables -w 2`, and inserts `FORWARD` rules at chain head ahead of `tetherctrl_FORWARD`.
+- **Pure-Go Embedded Web Control Panel (`http://192.168.42.129:8090`, Bilingual ZH/EN)**:
+  - **Instant ZH/EN Switcher**: Built-in `中文 | EN` topbar toggle (auto-detects browser locale, remembers preference, supports `?lang=en/zh`) translating every tab, modal, badge, and prompt live without reloading.
+  - **Per-Device & Source-IP Routing**: Auto-discovers connected devices, assigns egresses per source IP / CIDR, and runs `sing-box check` before hot-reloading.
+  - **Batch URI Import & Real-Connection Probing**: Bulk import `vless://`, `vmess://`, `hysteria2://`, `tuic://`, `ss://`, and `trojan://` URIs with real-connection RTT & exit-IP probing.
+  - **Live Connections & Logs**: Proxies the local Clash API (`127.0.0.1:9090`) to inspect active sessions, traffic counters, and gateway logs.
+  - **In-Panel 1-Click Update Check & Hot Upgrade**: Checks GitHub Releases directly from the console with **"Upgrade Panel Only (~7 MB, 3s hot restart, zero drop)"** and **"Full Upgrade w/ Cores (~32 MB)"** modes — mandating `SHA256SUMS.txt`, ARM64 ELF header, and `sing-box check` validation while preserving all personal configs.
 - **Zero-Knowledge E2EE Cloud Sync (Cloudflare Workers + KV)**:
-  - Dual-derivation `username + password` authentication, local gzip + AES-256-GCM encryption, multi-account & multi-device (`profile`) isolation (up to 15 snapshots each), and Admin invite-code management.
-- **24/7 Battery Protection & TWRP Disaster Recovery**:
-  - Enables Samsung retail `store_mode=1` (60%–70% charge cap) to prevent battery swelling, plus offline USB-streaming TWRP backup/restore scripts (`scripts/twrp_backup.ps1` & `twrp_restore.ps1`).
+  - Dual-derivation `username + password` architecture with local gzip + AES-256-GCM encryption (the server never sees plaintext nodes or rules).
+  - Supports Admin invite-code generation/toggling/deletion, strict multi-tenant account isolation, multi-device (`profile`) snapshots (up to 15 versions each), debounced auto-backup, and encrypted/plain local file import/export.
+- **24/7 Battery Protection & Offline TWRP Full Backup**:
+  - Automatically enables Samsung retail `store_mode=1` (60%–70% charge cap) to prevent battery swelling (with optional landscape AOD desk-clock script).
+  - Built-in PowerShell scripts bypass Android 9 `ext4 RO_COMPAT_QUOTA` (`-o ro,noload` + 8-core `pigz` USB streaming directly to PC storage + `SHA256SUMS.txt` verification).
 
-<details>
-<summary>🖼️ More Web Console Screenshots (Nodes, Smart Proxy Groups, Routing Rules, Cloud Sync)</summary>
-<br>
+### Console Previews
 
-**Nodes & Per-Node Mixed Ports (SOCKS5 / HTTP + Latency Probe)**
+> **Overview & Device Egress Assignment (see hero screenshot above) — Key Workflows**:
+> 1. **Host PC + Multiple Bridged VMs with Independent Egress IPs**: Bridge VMware / Hyper-V / VirtualBox VM NICs to the phone's USB adapter with distinct static IPs (`.252` / `.10` / `.11`; gateway & DNS `192.168.42.129`), pick a different outbound per machine (e.g. Host → `US-Auto`, Win10 VM → `direct`, Linux VM → `JP-Tokyo-VLESS`), and click **Apply** to validate and hot-reload.
+> 2. **Pre-Provision Offline VMs & Live Monitoring**: Click **"+ Assign IP Manually"** to pre-bind egresses and labels for VMs before they even boot; view live online state, MAC addresses, and active connection counts per IP.
+> 3. **Independent Phone Local Routing**: The top **"Local Phone"** row switches the phone's own user apps (`direct` or any node/group) completely independently from USB-attached PCs and VMs.
 
-![Nodes & Multi-Port Mapping](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes.png)
+#### Nodes & Multi-Port Egress (SOCKS5 / HTTP Mixed Ports + Latency Probe)
 
-**Smart Proxy Groups (Multi-Factor Scoring + Seamless Hot-Failover)**
+![Nodes & Multi-Port Egress](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-en.png)
 
-![Smart Proxy Groups](https://image.5202021.xyz/api/rfile/android-usb-gateway-groups.png)
+> **How to Use Multi-Port Egress**:
+> 1. Click **"Auto-Assign Ports (20001+)"** for batch assignment or type a custom port and click **"Set"** (works for single nodes, Smart Proxy Groups, and `direct`).
+> 2. **Antidetect Browsers (BitBrowser / AdsPower / HubStudio)**: Choose `SOCKS5` or `HTTP`, enter host `192.168.42.129` and the assigned port (no username/password needed) — every profile gets its own dedicated IP alongside the PC's transparent gateway.
+> 3. **CLI / Scripts / VMs**: Point directly to `socks5h://192.168.42.129:20001` or `http://192.168.42.129:20001` (e.g. `curl -x socks5h://192.168.42.129:20001 https://ip.sb`).
 
-**Routing Rules (Domain Suffix, Target CIDR, Rule-Set & Source IP)**
+#### Smart Proxy Groups (Multi-Factor Scoring + Anti-Flap Hysteresis + Hot-Failover)
 
-![Routing Rules](https://image.5202021.xyz/api/rfile/android-usb-gateway-rules.png)
+![Smart Proxy Groups](https://image.5202021.xyz/api/rfile/android-usb-gateway-groups-en.png)
 
-**Zero-Knowledge E2EE Cloud Sync & Admin Invite Management**
+> **How to Use Smart Proxy Groups**:
+> 1. Click **"+ New Group"**, pick regional/fallback members, choose **Sticky Stability** or **Low Latency**, and tune probe interval, circuit-breaker failure count, cooldown, and switch margin.
+> 2. The background engine probes members via Clash API over a 10-sample sliding window: **downed nodes fail over in seconds, healthy jitter never flaps, and switches happen without restarting `sing-box` or dropping existing sessions**.
+> 3. Reuse any group across **Overview** (device egress), **Rules** (target / `final`), or **Nodes** (bind a pinned `mixed` port like `:20010` so clients configure once and get automatic HA forever).
 
-![Cloud Backup & Invite Management](https://image.5202021.xyz/api/rfile/android-usb-gateway-sync.png)
+#### Routing Rules (Domain Suffix, Target CIDR, Rule-Set & Source IP)
 
-</details>
+![Routing Rules](https://image.5202021.xyz/api/rfile/android-usb-gateway-rules-en.png)
+
+#### Zero-Knowledge E2EE Cloud Sync & Admin Invite Management
+
+![Cloud Sync & Admin Invite Management](https://image.5202021.xyz/api/rfile/android-usb-gateway-sync-en.png)
+
+### Architecture
+
+```mermaid
+flowchart LR
+  PC["Windows / Linux / VM<br/>USB RNDIS / NCM (192.168.42.x)"] -->|TCP/UDP + DNS| RNDIS["Android rndis0 / usb0 / ncm0<br/>192.168.42.129/24"]
+  RNDIS -->|iptables TPROXY :12345<br/>DNS REDIRECT :15353| SB["sing-box (linux/arm64)<br/>TPROXY + DNS + Mixed :20001+"]
+  APP["Android User Apps<br/>(per-package bypass)"] -->|OUTPUT mark 0x2 -> :12346| SB
+  SB <-->|VLESS-XHTTP Local Bridge| XR["Xray sidecar (linux/arm64)"]
+  SB -->|wlan0 / 4G / 5G| NET["Internet / Proxy Nodes"]
+  PANEL["s8-panel Web Console<br/>:8090 (192.168.42.0/24 only)"] <--> SB
+  PANEL <-->|AES-256-GCM E2EE| CF["Cloudflare Workers + KV<br/>(Zero-Knowledge Sync)"]
+```
+
+### Project Structure
+
+```text
+.
+├── main.go                           # s8-panel entry point (version injection & -version check)
+├── internal/
+│   ├── balancer/                     # Multi-factor scoring & Clash API hot-failover engine
+│   ├── config/                       # sing-box / Xray config manager, validation & snapshot packager
+│   ├── server/                       # HTTP API, Clash API reverse proxy & embedded bilingual Web UI
+│   ├── syncer/                       # Zero-knowledge E2EE cloud sync engine (embedded Mozilla CA)
+│   ├── sysinfo/                      # Battery, memory, multi-NIC ARP discovery & system metrics
+│   ├── updater/                      # In-panel update check & SHA-256 verified hot-upgrade engine
+│   └── uri/                          # Proxy share-link URI parser
+├── cloudflare-worker/
+│   ├── worker.js                     # Cloudflare Worker v3 (multi-account + admin invite codes)
+│   ├── wrangler.toml.example         # Worker deployment template
+│   └── README.md                     # Self-hosted cloud sync deployment guide
+├── magisk-module/                    # Magisk / KernelSU / APatch module template
+│   ├── module.prop
+│   ├── customize.sh
+│   ├── service.sh                    # Android 9–15 ConfigFS/TPROXY watchdog & battery protection
+│   ├── uninstall.sh
+│   ├── s8-gateway.example.json       # Minimal initial sing-box config template
+│   └── optional/aod_landscape.sh     # Optional: Samsung S8 landscape AOD desk clock unlock
+├── scripts/
+│   ├── install.ps1                   # One-click Windows PC deployer (zero deps, silent flash, NIC setup, sync restore)
+│   ├── install.bat                   # Double-click UAC launcher for Windows
+│   ├── twrp_backup.ps1               # Offline TWRP USB-streaming full backup to PC
+│   └── twrp_restore.ps1              # Offline TWRP SHA-256 verified full restore
+├── build_and_deploy.ps1              # Local Go cross-compile + ADB hot-deploy script
+└── .github/workflows/ci-and-release.yml  # CI unit tests & tagged Magisk ZIP release builder
+```
 
 ### Quick Start
 
 #### Option 1: One-Click Windows PC Deployer (Recommended)
 
-Plug a rooted Android device (with USB debugging enabled) into your Windows PC and run in an **elevated PowerShell** (no Go, Git, or pre-installed ADB required):
+Requirements: any rooted Android 9–15 phone (Magisk / KernelSU / APatch) with **USB Debugging** enabled. **No Go, Git, or pre-installed ADB needed on your PC.**
+
+Open an **elevated PowerShell (Administrator)** and run:
 
 ```powershell
+# One-liner remote deployer (auto-fetches ADB -> downloads & verifies latest Release -> flashes -> reboots -> configures Windows NIC -> optional Cloud Sync restore)
 irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/install.ps1 | iex
 ```
 
-Or run locally / double-click `scripts\install.bat`:
+Or clone/download the repo and double-click `scripts\install.bat` (auto-elevates), or run in PowerShell:
 
 ```powershell
-.\scripts\install.ps1 -DryRun   # Pre-flight check only (no changes)
-.\scripts\install.ps1           # Full hands-free install + Windows RNDIS/NCM auto-setup + optional Cloud Sync restore
+.\scripts\install.ps1 -DryRun                                           # Pre-flight check only (no changes)
+.\scripts\install.ps1                                                   # Full hands-free install (Step 6: skip / default sync / custom URL)
+.\scripts\install.ps1 -ZipPath .\android-usb-gateway-magisk-v1.3.2.zip  # Offline ZIP install
+.\scripts\install.ps1 -Proxy http://127.0.0.1:10808                     # Download GitHub Release via local proxy
 ```
 
 #### Option 2: Flash Magisk Module ZIP Manually
 
-1. Download `android-usb-gateway-magisk-vX.Y.Z.zip` from [Releases](../../releases) and install it in Magisk / KernelSU / APatch, then reboot.
-2. Configure the PC's USB RNDIS/NCM adapter with static IP `192.168.42.252/24`, Gateway `192.168.42.129`, DNS `192.168.42.129`.
-3. Open `http://192.168.42.129:8090` in your browser.
+1. Download the latest `android-usb-gateway-magisk-vX.Y.Z.zip` from [Releases](../../releases) (pre-bundled with `s8-panel` + `sing-box` + `xray` + `geoip-cn.srs`).
+2. Install it via **Modules → Install from storage** in Magisk / KernelSU / APatch, then reboot.
+3. Connect the phone via USB and assign a static IP to the PC's USB RNDIS / NCM adapter:
+   - IP Address: `192.168.42.252` (or any `192.168.42.x`)
+   - Subnet Mask: `255.255.255.0`
+   - Default Gateway: `192.168.42.129`
+   - Preferred DNS: `192.168.42.129`
+4. Open **`http://192.168.42.129:8090`** in your browser to import nodes, configure routing rules, or restore from Cloud Sync.
 
-#### Option 3: Build from Source
+#### Option 3: Build from Source & Hot-Deploy via ADB
+
+Requirements: Go 1.22+, ADB (phone with USB debugging and Root).
 
 ```powershell
+# Run unit tests + cross-compile linux/arm64 + push to connected device & restart service
 .\build_and_deploy.ps1
+
+# Optional: embed a default Cloud Sync endpoint at build time
+.\build_and_deploy.ps1 -DefaultSyncEndpoint "https://sync.example.com"
 ```
+
+### Self-Hosted Zero-Knowledge Cloud Sync (Cloudflare Workers Free Tier)
+
+See [cloudflare-worker/README.md](cloudflare-worker/README.md) for full details:
+
+```bash
+cd cloudflare-worker
+cp wrangler.toml.example wrangler.toml
+# Fill in account_id, custom domain, KV namespace id, and ADMIN_USERS
+npx wrangler deploy
+```
+
+### Offline TWRP Full Backup & Disaster Recovery
+
+```powershell
+# 1. Pre-flight check (does not reboot phone)
+.\scripts\twrp_backup.ps1 -BackupRoot "D:\AndroidBackups" -DryRun
+
+# 2. Stream full backup over USB (boots TWRP -> backs up boot/recovery/efs/system/data -> writes SHA256SUMS.txt -> reboots to gateway)
+.\scripts\twrp_backup.ps1 -BackupRoot "D:\AndroidBackups"
+
+# 3. One-click verified restore on device swap or recovery (verifies SHA-256 before flashing)
+.\scripts\twrp_restore.ps1 -BackupFolder "D:\AndroidBackups\Android_TWRP_20261206_000000"
+```
+
+### Security Notes
+
+- The Web control panel accepts connections only from loopback (`127.0.0.1`) and the USB subnet (`192.168.42.0/24`). `service.sh` automatically drops inbound packets to ports `8090`, `15353`, and `20000:29999` on external interfaces (`wlan+`, `rmnet_data+`, `ccmni+`, `eth+`).
+- This repository contains zero personal proxy nodes, keys, Cloudflare KV IDs, or device serials; never commit personal `s8-gateway.json` or `cloudflare-worker/wrangler.toml` files (both are listed in `.gitignore`).
+- Create `/data/adb/modules/s8_gateway/exempt-packages.txt` (one Android package name per line) to dynamically bypass local transparent proxying for specific apps.
 
 ### License & Cores
 
