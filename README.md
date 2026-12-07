@@ -231,18 +231,14 @@ npx wrangler deploy
 
 开源不易，如果这个项目帮到了你，可以请作者喝杯咖啡 ☕
 
-公开 GitHub Sponsors 支持者会自动展示在[项目官网鸣谢墙](https://mpp.shaoyeai.com/#sponsor)。隐私赞助不会公开身份。
-
-国际用户可以通过 GitHub Sponsors 支持项目：
+国际用户可以通过 [GitHub Sponsors](https://github.com/sponsors/shao-ye) 支持项目（隐私赞助不会公开身份）：
 
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-%E8%B5%9E%E5%8A%A9%E9%A1%B9%E7%9B%AE-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
 
-中国大陆用户可以使用微信或支付宝：
-
-[![请我喝杯咖啡](https://img.shields.io/badge/%E2%98%95_%E8%AF%B7%E6%88%91%E5%96%9D%E6%9D%AF%E5%92%96%E5%95%A1-%E5%BE%AE%E4%BF%A1%20%2F%20%E6%94%AF%E4%BB%98%E5%AE%9D-07C160?style=for-the-badge&logo=wechat&logoColor=white)](https://mpp.shaoyeai.com/#sponsor)
+中国大陆用户可以使用微信或支付宝（点击下方按钮展开收款码）：
 
 <details>
-<summary>📱 点击展开微信赞赏码 / 支付宝收款码</summary>
+<summary><a><img src="https://img.shields.io/badge/%E2%98%95_%E8%AF%B7%E6%88%91%E5%96%9D%E6%9D%AF%E5%92%96%E5%95%A1-%E5%BE%AE%E4%BF%A1%20%2F%20%E6%94%AF%E4%BB%98%E5%AE%9D-07C160?style=for-the-badge&logo=wechat&logoColor=white" alt="请我喝杯咖啡 · 微信 / 支付宝"></a></summary>
 <br>
 <p>
   <img src="docs/donate-wechat.jpg" alt="微信赞赏码" height="260">
@@ -474,18 +470,14 @@ Join the [Telegram group](https://t.me/AndroidUSBGateway) for support, feedback,
 
 If this project helps you, consider buying the author a coffee ☕
 
-Public GitHub Sponsors supporters are automatically listed on the [project sponsor wall](https://mpp.shaoyeai.com/#sponsor). Private sponsorships never reveal identity.
-
-International supporters can use GitHub Sponsors:
+International supporters can use [GitHub Sponsors](https://github.com/sponsors/shao-ye) (private sponsorships never reveal identity):
 
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-Support_this_project-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
 
-Supporters in mainland China can use WeChat or Alipay:
-
-[![Buy me a coffee](https://img.shields.io/badge/%E2%98%95_Buy_me_a_coffee-WeChat%20%2F%20Alipay-07C160?style=for-the-badge&logo=wechat&logoColor=white)](https://mpp.shaoyeai.com/#sponsor)
+Supporters in mainland China can use WeChat or Alipay (click the button below to expand the QR codes):
 
 <details>
-<summary>📱 WeChat reward code / Alipay QR code</summary>
+<summary><a><img src="https://img.shields.io/badge/%E2%98%95_Buy_me_a_coffee-WeChat%20%2F%20Alipay-07C160?style=for-the-badge&logo=wechat&logoColor=white" alt="Buy me a coffee · WeChat / Alipay"></a></summary>
 <br>
 <p>
   <img src="docs/donate-wechat.jpg" alt="WeChat reward code" height="260">
