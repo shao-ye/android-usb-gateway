@@ -1,4 +1,4 @@
-let state = { status: null, outbounds: [], rules: [], groups: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0 };
+let state = { status: null, outbounds: [], rules: [], groups: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1' };
 let editingReplace = false;
 let editingGroupOldTag = '';
 
@@ -94,7 +94,7 @@ document.addEventListener('change', e => syncElementTitle(e.target));
 
 function outboundOptions(selected) {
   return state.outbounds.map(o => {
-    const label = o.type === 'selector' ? t('common.proxy_group') : o.type;
+    const label = o.tag === 'cellular-direct' ? t('common.cellular_direct') : (o.type === 'selector' ? t('common.proxy_group') : o.type);
     return `<option value="${escapeHtml(o.tag)}" ${o.tag === selected ? 'selected' : ''}>${escapeHtml(o.tag)} (${escapeHtml(label)})</option>`;
   }).join('');
 }
@@ -117,6 +117,7 @@ async function refreshAll() {
     state.testResults = cfg.test_results || {};
     const counts = {};
     let localCount = 0;
+    let hotspotCount = 0;
     const conns = (clash && clash.connections) ? clash.connections : [];
     for (const c of conns) {
       const m = (c && c.metadata) ? c.metadata : {};
@@ -124,10 +125,14 @@ async function refreshAll() {
         localCount++;
         continue;
       }
+      if (m.inboundName === 's8-hotspot-tproxy') {
+        hotspotCount++;
+      }
       if (m.sourceIP) counts[m.sourceIP] = (counts[m.sourceIP] || 0) + 1;
     }
     state.connByIP = counts;
     state.localConnCount = localCount;
+    state.hotspotConnCount = hotspotCount;
     renderStatus();
     renderDevices();
     renderNodes();
@@ -190,6 +195,132 @@ function renderStatus() {
       bEl.innerHTML = `<span class="badge ${capCls}">${b.capacity}% · ${b.temp_c.toFixed(1)}℃</span> ${protBadge}<span class="sub-meta">${escapeHtml(batStatus)} · ${ma} · ${b.voltage_mv}mV${escapeHtml(healthStr)}</span>`;
     }
   }
+  renderCellular();
+}
+
+function renderCellular() {
+  const s = state.status;
+  if (!s) return;
+  const ci = s.cellular || {};
+  const cc = s.cellular_config || {};
+  const enabled = !!cc.enabled;
+  const lockWiFi = cc.enabled ? !!cc.lock_host_to_wifi : true;
+  const port = s.cellular_port || state.ports['cellular-direct'] || 0;
+
+  const badge = document.getElementById('cellStatusBadge');
+  const chk = document.getElementById('cellLockWifiChk');
+  const btnToggle = document.getElementById('btnCellToggle');
+  const btnReconn = document.getElementById('btnCellReconnect');
+  const btnPort = document.getElementById('btnCellPort');
+  const btnCopy = document.getElementById('btnCellCopyPort');
+  const hint = document.getElementById('cellInfoHint');
+  if (!badge || !btnToggle) return;
+
+  if (chk) chk.checked = lockWiFi;
+  if (enabled) {
+    if (ci.active) {
+      badge.className = 'badge ok';
+      const op = ci.operator ? `${ci.operator} · ` : '';
+      badge.textContent = `${op}${ci.iface} (${ci.ip})`;
+    } else {
+      badge.className = 'badge warn';
+      badge.textContent = t('cell.waiting');
+    }
+    btnToggle.className = 'btn danger sm';
+    btnToggle.textContent = t('cell.disable');
+    if (btnReconn) btnReconn.classList.remove('hidden');
+    if (port > 0) {
+      if (btnPort) btnPort.classList.add('hidden');
+      if (btnCopy) {
+        btnCopy.classList.remove('hidden');
+        btnCopy.textContent = t('cell.copy_port', { port });
+      }
+    } else {
+      if (btnPort) btnPort.classList.remove('hidden');
+      if (btnCopy) btnCopy.classList.add('hidden');
+    }
+    if (hint) {
+      const lockText = lockWiFi ? t('cell.lock_on_desc') : t('cell.lock_off_desc');
+      const portText = port > 0 ? t('cell.port_ready', { addr: `192.168.42.129:${port}` }) : t('cell.port_unset');
+      hint.innerHTML = `${lockText} · ${portText}`;
+    }
+  } else {
+    badge.className = ci.active ? 'badge info' : 'badge';
+    badge.textContent = ci.active ? `${ci.iface} (${ci.ip})` : t('cell.off');
+    btnToggle.className = 'btn sm';
+    btnToggle.textContent = t('cell.enable');
+    if (btnReconn) btnReconn.classList.add('hidden');
+    if (btnPort) btnPort.classList.add('hidden');
+    if (btnCopy) btnCopy.classList.add('hidden');
+    if (hint) hint.innerHTML = t('cell.hint_off');
+  }
+}
+
+async function toggleCellular() {
+  try {
+    const cc = (state.status && state.status.cellular_config) || {};
+    const nextEnabled = !cc.enabled;
+    const chk = document.getElementById('cellLockWifiChk');
+    const lockWiFi = chk ? chk.checked : true;
+    await withLoading(nextEnabled ? t('cell.toast_enabling') : t('cell.toast_disabling'), async () => {
+      await api('/api/cellular/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled, lock_host_to_wifi: lockWiFi })
+      });
+      await refreshAll();
+    });
+    toast(nextEnabled ? t('cell.toast_enabled') : t('cell.toast_disabled'));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function onCellularLockChange() {
+  const cc = (state.status && state.status.cellular_config) || {};
+  if (!cc.enabled) return;
+  try {
+    const lockWiFi = document.getElementById('cellLockWifiChk').checked;
+    await withLoading(t('cell.toast_updating'), async () => {
+      await api('/api/cellular/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, lock_host_to_wifi: lockWiFi })
+      });
+      await refreshAll();
+    });
+    toast(lockWiFi ? t('cell.toast_lock_on') : t('cell.toast_lock_off'));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function reconnectCellular() {
+  try {
+    const res = await withLoading(t('cell.toast_reconnecting'), async () => {
+      const r = await api('/api/cellular/reconnect', { method: 'POST' });
+      await refreshAll();
+      return r;
+    });
+    const ip = (res && res.cellular && res.cellular.ip) ? res.cellular.ip : '-';
+    toast(t('cell.toast_reconnected', { ip }));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function assignCellularPort() {
+  try {
+    const res = await withLoading(t('nodes.port_auto_loading', { tag: 'cellular-direct' }), async () => {
+      const r = await api('/api/nodes/port', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tag: 'cellular-direct', auto: true })
+      });
+      await refreshAll();
+      return r;
+    });
+    toast(t('nodes.port_auto_ok', { tag: 'cellular-direct', port: res.port || '' }));
+  } catch (e) { toast(e.message, true); }
+}
+
+function copyCellularPort() {
+  const port = (state.status && state.status.cellular_port) || state.ports['cellular-direct'] || 0;
+  if (port > 0) copyAddr(`192.168.42.129:${port}`);
 }
 
 function formatBatteryStatus(st) {
@@ -240,21 +371,86 @@ function renderDevices() {
       </td>
     </tr>
   `;
-  if (!devs.length) {
-    tb.innerHTML = localRow + `<tr><td colspan="6" class="hint">${escapeHtml(t('ov.dev_empty'))}</td></tr>`;
-    return;
+  const blockedList = st.blocked_macs || [];
+  const blockedSet = new Set(blockedList.map(b => String(b.mac || '').toLowerCase()));
+  const usbDevs = devs.filter(d => d.source !== 'hotspot');
+  const hotspotDevs = devs.filter(d => d.source === 'hotspot' && !blockedSet.has(String(d.mac || '').toLowerCase()));
+  const hs = st.hotspot || {};
+  const hsOb = st.hotspot_outbound || st.final_outbound || 'direct';
+  const hsDirect = hsOb === 'direct';
+  const hsBadge = hsDirect ? `<span class="badge warn">${escapeHtml(t('common.direct_badge'))}</span>` : `<span class="badge ok">● ${escapeHtml(hsOb)}</span>`;
+  let hsConnTotal = state.hotspotConnCount;
+  const hsDevConnSum = hotspotDevs.reduce((acc, d) => acc + (state.connByIP[d.ip] || 0), 0);
+  if (hsDevConnSum > hsConnTotal) hsConnTotal = hsDevConnSum;
+  const hsConnMeta = hsConnTotal > 0 ? `<span class="sub-meta">${escapeHtml(t('ov.dev_conns', { n: hsConnTotal }))}</span>` : `<span class="sub-meta">${escapeHtml(t('ov.dev_no_conns'))}</span>`;
+  const hsSubLeft = hs.active
+    ? `${hs.ssid ? hs.ssid + ' · ' : ''}${hs.iface || 'swlan0'} (${hs.subnet || hs.ip || ''})`
+    : (hs.ssid ? `${hs.ssid} · ${t('ov.hotspot_sub_idle')}` : t('ov.hotspot_sub_idle'));
+  const hsPowerBtn = hs.active
+    ? `<button type="button" class="btn danger sm" onclick="toggleHotspotPower(false)">${escapeHtml(t('ov.hotspot_turn_off'))}</button>`
+    : `<button type="button" class="btn sm" onclick="toggleHotspotPower(true)">${escapeHtml(t('ov.hotspot_turn_on'))}</button>`;
+  const hsStateHtml = hs.active
+    ? `<span class="badge ok">${escapeHtml(t('ov.hotspot_on'))}</span><span class="sub-meta">${escapeHtml(hs.ip || hs.iface || '')}</span>`
+    : `<span class="badge">${escapeHtml(t('ov.hotspot_off'))}</span><span class="sub-meta">${escapeHtml(t('ov.hotspot_off_tip'))}</span>`;
+  const hsHasChildren = hotspotDevs.length > 0 || blockedList.length > 0;
+  const hsArrow = state.hotspotExpanded ? '▾' : '▸';
+  const hsCountLabel = blockedList.length > 0
+    ? t('ov.hotspot_clients_blocked', { n: hotspotDevs.length, b: blockedList.length })
+    : t('ov.hotspot_clients', { n: hotspotDevs.length });
+  const hsToggleHtml = hsHasChildren
+    ? `<button type="button" class="hs-toggle" onclick="toggleHotspotChildren()" title="${escapeHtml(t('ov.hotspot_toggle_title'))}">${hsArrow} ${escapeHtml(hsCountLabel)}</button>`
+    : `<span class="badge info">${escapeHtml(t('ov.src_hotspot'))}</span>`;
+  const hotspotRow = `
+    <tr class="hotspot-parent-row">
+      <td><div class="dev-ip-cell"><code>${escapeHtml(t('ov.hotspot_tag'))}</code>${hsToggleHtml}</div><span class="sub-meta">${escapeHtml(hsSubLeft)}</span></td>
+      <td><span>${escapeHtml(t('ov.hotspot_name'))}</span><span class="sub-meta">${escapeHtml(t('ov.hotspot_tip'))}</span></td>
+      <td>${hsStateHtml}</td>
+      <td>
+        ${hsBadge}
+        ${hsConnMeta}
+      </td>
+      <td>
+        <select id="hotspot-ob-sel" onchange="onHotspotSelectChange('${escapeHtml(hsOb)}')">${outboundOptions(hsOb)}</select>
+      </td>
+      <td class="actions-nowrap">
+        <button id="hotspot-ob-btn" class="btn secondary sm" onclick="assignHotspot()">${escapeHtml(t('common.save_apply'))}</button> ${hsPowerBtn}
+      </td>
+    </tr>
+  `;
+  const dedicatedIPs = new Set();
+  for (const r of (state.rules || [])) {
+    if (Array.isArray(r.source_ip_cidr) && r.source_ip_cidr.length === 1 && (!r.ip_cidr || !r.ip_cidr.length) && (!r.domain_suffix || !r.domain_suffix.length) && (!r.rule_set || !r.rule_set.length)) {
+      const c = String(r.source_ip_cidr[0] || '');
+      if (c.endsWith('/32')) dedicatedIPs.add(c.slice(0, -3));
+    }
   }
-  tb.innerHTML = localRow + devs.map((d, idx) => {
+  const renderDevRow = (d, rowKey, isHotspotChild) => {
     const cnt = state.connByIP[d.ip] || 0;
     const isDirect = d.outbound === 'direct';
     const obBadge = isDirect ? `<span class="badge warn">${escapeHtml(t('common.direct_badge'))}</span>` : `<span class="badge ok">● ${escapeHtml(d.outbound)}</span>`;
     const connMeta = cnt > 0 ? `<span class="sub-meta">${escapeHtml(t('ov.dev_conns', { n: cnt }))}</span>` : `<span class="sub-meta">${escapeHtml(t('ov.dev_no_conns'))}</span>`;
+    const srcBadge = isHotspotChild
+      ? `<span class="badge info">${escapeHtml(t('ov.src_hotspot'))}</span>`
+      : `<span class="badge">${escapeHtml(t('ov.src_usb'))}</span>`;
+    const rowCls = isHotspotChild ? (`hotspot-child-row` + (state.hotspotExpanded ? '' : ' hidden')) : '';
+    const ipCell = isHotspotChild
+      ? `<div class="dev-ip-cell hs-child-indent"><span class="hs-tree-branch">└</span><code>${escapeHtml(d.ip)}</code>${srcBadge}</div>`
+      : `<div class="dev-ip-cell"><code>${escapeHtml(d.ip)}</code>${srcBadge}</div>`;
+    const isOfflineCfg = d.state === 'CONFIGURED' || d.state === 'FAILED' || d.state === 'INCOMPLETE';
+    const canDelete = isOfflineCfg || dedicatedIPs.has(d.ip);
+    const delBtn = canDelete
+      ? ` <button class="btn danger sm" onclick="deleteDevice('${escapeHtml(d.ip)}', ${isOfflineCfg ? 'true' : 'false'})">${escapeHtml(t('common.delete'))}</button>`
+      : '';
+    const devLabel = d.alias || d.hostname || '';
+    const kickBtn = (isHotspotChild && d.mac)
+      ? ` <button class="btn secondary sm" onclick="blockHotspotDevice('${escapeHtml(d.mac)}', '${escapeHtml(d.ip)}', '${escapeHtml(devLabel)}')">${escapeHtml(t('ov.hotspot_kick'))}</button>`
+      : '';
     return `
-    <tr>
-      <td><code>${escapeHtml(d.ip)}</code></td>
+    <tr class="${rowCls}">
+      <td>${ipCell}</td>
       <td>
-        <input id="alias-${idx}" value="${escapeHtml(d.alias || d.hostname || '')}" placeholder="${escapeHtml(t('ov.dev_alias_ph'))}" style="width:140px" />
-        <button class="btn secondary sm" onclick="saveAlias('${escapeHtml(d.ip)}', ${idx})">${escapeHtml(t('ov.dev_save_alias'))}</button>
+        <input id="alias-${rowKey}" value="${escapeHtml(devLabel)}" placeholder="${escapeHtml(t('ov.dev_alias_ph'))}" style="width:140px" />
+        <button class="btn secondary sm" onclick="saveAlias('${escapeHtml(d.ip)}', '${rowKey}')">${escapeHtml(t('ov.dev_save_alias'))}</button>
       </td>
       <td>
         ${formatDevState(d.state)}
@@ -265,14 +461,41 @@ function renderDevices() {
         ${connMeta}
       </td>
       <td>
-        <select id="dev-ob-${idx}" onchange="onDevSelectChange('${escapeHtml(d.outbound)}', ${idx})">${outboundOptions(d.outbound)}</select>
+        <select id="dev-ob-${rowKey}" onchange="onDevSelectChange('${escapeHtml(d.outbound)}', '${rowKey}')">${outboundOptions(d.outbound)}</select>
       </td>
-      <td>
-        <button id="dev-btn-${idx}" class="btn secondary sm" onclick="assignDevice('${escapeHtml(d.ip)}', ${idx})">${escapeHtml(t('common.save_apply'))}</button>
+      <td class="actions-nowrap">
+        <button id="dev-btn-${rowKey}" class="btn secondary sm" onclick="assignDevice('${escapeHtml(d.ip)}', '${rowKey}')">${escapeHtml(t('common.save_apply'))}</button>${kickBtn}${delBtn}
       </td>
     </tr>
   `;
+  };
+  const hotspotChildRows = hotspotDevs.map((d, i) => renderDevRow(d, 'hs-' + i, true)).join('');
+  const blockedRows = blockedList.map(b => {
+    const rowCls = 'hotspot-child-row hotspot-blocked-row' + (state.hotspotExpanded ? '' : ' hidden');
+    return `
+    <tr class="${rowCls}">
+      <td><div class="dev-ip-cell hs-child-indent"><span class="hs-tree-branch">└</span><code>${escapeHtml(b.last_ip || b.mac)}</code><span class="badge err">${escapeHtml(t('ov.hotspot_blocked_badge'))}</span></div></td>
+      <td><span>${escapeHtml(b.name || t('ov.hotspot_blocked_unnamed'))}</span><span class="sub-meta">${escapeHtml(b.blocked_at || '')}</span></td>
+      <td><span class="badge err">${escapeHtml(t('ov.hotspot_blocked_state'))}</span><span class="sub-meta">${escapeHtml(b.mac)}</span></td>
+      <td><span class="badge err">DROP</span></td>
+      <td><span class="hint">${escapeHtml(t('ov.hotspot_blocked_hint'))}</span></td>
+      <td class="actions-nowrap"><button class="btn secondary sm" onclick="unblockHotspotDevice('${escapeHtml(b.mac)}')">${escapeHtml(t('ov.hotspot_unblock'))}</button></td>
+    </tr>
+    `;
   }).join('');
+  const usbRows = usbDevs.map((d, i) => renderDevRow(d, 'usb-' + i, false)).join('');
+  if (!devs.length && !blockedList.length) {
+    tb.innerHTML = localRow + hotspotRow + `<tr><td colspan="6" class="hint">${escapeHtml(t('ov.dev_empty'))}</td></tr>`;
+    return;
+  }
+  tb.innerHTML = localRow + hotspotRow + hotspotChildRows + blockedRows + usbRows;
+}
+
+function toggleHotspotChildren() {
+  state.hotspotExpanded = !state.hotspotExpanded;
+  try { localStorage.setItem('s8_hotspot_expanded', state.hotspotExpanded ? '1' : '0'); } catch (_) {}
+  renderDevices();
+  syncAllInputTitles();
 }
 
 function onLocalSelectChange(currentOb) {
@@ -296,6 +519,74 @@ async function assignLocal() {
       await refreshAll();
     });
     toast(t('ov.toast_local_ok', { ob: outbound }));
+  } catch (e) { toast(e.message, true); }
+}
+
+function onHotspotSelectChange(currentOb) {
+  const sel = document.getElementById('hotspot-ob-sel');
+  const btn = document.getElementById('hotspot-ob-btn');
+  if (!sel || !btn) return;
+  if (sel.value !== currentOb) {
+    btn.className = 'btn sm';
+    btn.textContent = t('common.save_apply_dirty');
+  } else {
+    btn.className = 'btn secondary sm';
+    btn.textContent = t('common.save_apply');
+  }
+}
+
+async function assignHotspot() {
+  try {
+    const outbound = document.getElementById('hotspot-ob-sel').value;
+    await withLoading(t('ov.toast_hotspot_loading', { ob: outbound }), async () => {
+      await api('/api/hotspot/assign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ outbound }) });
+      await refreshAll();
+    });
+    toast(t('ov.toast_hotspot_ok', { ob: outbound }));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function toggleHotspotPower(enable) {
+  try {
+    await withLoading(enable ? t('ov.toast_hotspot_turning_on') : t('ov.toast_hotspot_turning_off'), async () => {
+      await api('/api/hotspot/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enable })
+      });
+      await refreshAll();
+    });
+    toast(enable ? t('ov.toast_hotspot_turned_on') : t('ov.toast_hotspot_turned_off'));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function blockHotspotDevice(mac, ip, name) {
+  if (!confirm(t('ov.hotspot_kick_confirm', { ip: ip || mac, mac }))) return;
+  try {
+    await withLoading(t('ov.toast_hotspot_kicking', { mac }), async () => {
+      await api('/api/hotspot/block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mac, ip, name })
+      });
+      state.hotspotExpanded = true;
+      await refreshAll();
+    });
+    toast(t('ov.toast_hotspot_kicked', { mac }));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function unblockHotspotDevice(mac) {
+  try {
+    await withLoading(t('ov.toast_hotspot_unblocking', { mac }), async () => {
+      await api('/api/hotspot/unblock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mac })
+      });
+      await refreshAll();
+    });
+    toast(t('ov.toast_hotspot_unblocked', { mac }));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -329,6 +620,18 @@ async function assignDevice(ip, idx) {
       await refreshAll();
     });
     toast(t('ov.toast_assign_ok', { ip, ob: outbound }));
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteDevice(ip, isOffline) {
+  const msg = isOffline ? t('ov.del_confirm_offline', { ip }) : t('ov.del_confirm_online', { ip });
+  if (!confirm(msg)) return;
+  try {
+    await withLoading(t('ov.toast_del_loading', { ip }), async () => {
+      await api('/api/devices/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ip }) });
+      await refreshAll();
+    });
+    toast(t('ov.toast_del_ok', { ip }));
   } catch (e) { toast(e.message, true); }
 }
 
@@ -372,8 +675,9 @@ function renderNodes() {
     const xinfo = state.xrayNodes[o.tag];
     const grpIdx = o.type === 'selector' ? (state.groups || []).findIndex(g => g.tag === o.tag) : -1;
     const grp = grpIdx >= 0 ? state.groups[grpIdx] : null;
-    const proto = xinfo && xinfo.protocol ? xinfo.protocol : (o.type === 'selector' ? t('common.proxy_group') : o.type);
-    let addr = xinfo && xinfo.server ? `${xinfo.server}:${xinfo.port || ''}` : (o.server ? `${o.server}:${o.server_port || ''}` : '-');
+    const isCell = o.tag === 'cellular-direct';
+    const proto = isCell ? t('common.cellular_direct') : (xinfo && xinfo.protocol ? xinfo.protocol : (o.type === 'selector' ? t('common.proxy_group') : o.type));
+    let addr = xinfo && xinfo.server ? `${xinfo.server}:${xinfo.port || ''}` : (o.server ? `${o.server}:${o.server_port || ''}` : (o.bind_interface ? `iface: ${o.bind_interface}` : '-'));
     if (o.type === 'selector') {
       const cur = grp ? (grp.effective_current || grp.current || '-') : (o.default || '-');
       const cnt = grp ? (grp.members || []).length : (Array.isArray(o.outbounds) ? o.outbounds.length : 0);
@@ -394,10 +698,11 @@ function renderNodes() {
     const editBtn = grpIdx >= 0
       ? `<button class="btn secondary sm" onclick="openGroupModal(${grpIdx})">${escapeHtml(t('common.edit'))}</button>`
       : `<button class="btn secondary sm" onclick="openNodeEditor(${idx})">${escapeHtml(t('common.edit'))}</button>`;
+    const protoCls = isCell ? 'info' : (xinfo || grpIdx >= 0 ? 'ok' : '');
     return `
       <tr>
         <td><b class="ellipsis ellipsis-tag" title="${escapeHtml(o.tag)}">${escapeHtml(o.tag)}</b></td>
-        <td><span class="badge ${xinfo || grpIdx >= 0 ? 'ok' : ''}">${escapeHtml(proto)}</span></td>
+        <td><span class="badge ${protoCls}">${escapeHtml(proto)}</span></td>
         <td><code class="ellipsis ellipsis-addr" title="${escapeHtml(addr)}">${escapeHtml(addr)}</code></td>
         <td>${portHtml}</td>
         <td id="probe-${idx}">${probeHtml}</td>

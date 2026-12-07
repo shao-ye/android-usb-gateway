@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -56,7 +58,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/groups/evaluate", s.handleEvaluateGroups)
 	mux.HandleFunc("/api/rules/save", s.handleSaveRules)
 	mux.HandleFunc("/api/devices/assign", s.handleAssignDevice)
+	mux.HandleFunc("/api/devices/delete", s.handleDeleteDevice)
 	mux.HandleFunc("/api/local/assign", s.handleAssignLocal)
+	mux.HandleFunc("/api/hotspot/assign", s.handleAssignHotspot)
+	mux.HandleFunc("/api/hotspot/toggle", s.handleToggleHotspot)
+	mux.HandleFunc("/api/hotspot/block", s.handleBlockHotspotClient)
+	mux.HandleFunc("/api/hotspot/unblock", s.handleUnblockHotspotClient)
+	mux.HandleFunc("/api/cellular/config", s.handleCellularConfig)
+	mux.HandleFunc("/api/cellular/reconnect", s.handleCellularReconnect)
 	mux.HandleFunc("/api/devices/alias", s.handleDeviceAlias)
 	mux.HandleFunc("/api/sync/settings", s.handleSyncSettings)
 	mux.HandleFunc("/api/sync/register", s.handleSyncRegister)
@@ -116,7 +125,7 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"ok": false, "error": msg})
 }
 
-func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+func (s *Server) arpAndLeasePaths() (string, string) {
 	arpPath := s.ArpPath
 	if arpPath == "" {
 		arpPath = "/proc/net/arp"
@@ -125,6 +134,80 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if leasePath == "" {
 		leasePath = "/data/local/tmp/s8-dnsmasq.leases"
 	}
+	return arpPath, leasePath
+}
+
+// SyncDeviceMACs reconciles observed device MACs/IPs with saved bindings, migrating /32 rules when a device's IP changes.
+func (s *Server) SyncDeviceMACs() {
+	arpPath, leasePath := s.arpAndLeasePaths()
+	devs := sysinfo.ReadDevices(arpPath, leasePath)
+	leases := sysinfo.ReadDHCPLeases("/data/misc/dhcp/dnsmasq.leases", leasePath)
+	seenIP := map[string]bool{}
+	var obs []config.ObservedDevice
+	for _, d := range devs {
+		seenIP[d.IP] = true
+		active := d.State != "FAILED" && d.State != "INCOMPLETE" && d.State != "CONFIGURED"
+		host := d.Hostname
+		mac := d.MAC
+		if l, ok := leases[d.IP]; ok {
+			if mac == "" {
+				mac = l.MAC
+			}
+			if host == "" {
+				host = l.Hostname
+			}
+		}
+		if mac != "" {
+			obs = append(obs, config.ObservedDevice{IP: d.IP, MAC: mac, Hostname: host, Active: active})
+		}
+	}
+	for ip, l := range leases {
+		if seenIP[ip] || l.MAC == "" {
+			continue
+		}
+		obs = append(obs, config.ObservedDevice{IP: ip, MAC: l.MAC, Hostname: l.Hostname, Active: false})
+	}
+	if migrated, err := s.Mgr.SyncObservedDevices(obs); err != nil {
+		log.Printf("[mac-sync] warning: %v", err)
+	} else {
+		for _, msg := range migrated {
+			log.Printf("[mac-sync] migrated %s", msg)
+		}
+	}
+}
+
+// StartDeviceSync runs a lightweight 5s background loop so MAC-bound devices automatically follow IP changes
+// even when the Web panel is closed.
+func (s *Server) StartDeviceSync(ctx context.Context) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.SyncDeviceMACs()
+		}
+	}
+}
+
+func (s *Server) lookupMACAndHost(ip string) (string, string) {
+	arpPath, leasePath := s.arpAndLeasePaths()
+	for _, d := range sysinfo.ReadDevices(arpPath, leasePath) {
+		if d.IP == ip && d.MAC != "" {
+			return d.MAC, d.Hostname
+		}
+	}
+	leases := sysinfo.ReadDHCPLeases("/data/misc/dhcp/dnsmasq.leases", leasePath)
+	if l, ok := leases[ip]; ok {
+		return l.MAC, l.Hostname
+	}
+	return "", ""
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	s.SyncDeviceMACs()
+	arpPath, leasePath := s.arpAndLeasePaths()
 	obs, rules, finalOb, err := s.Mgr.ExtractSummary()
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -132,6 +215,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := s.Mgr.LoadMeta()
 	devices := sysinfo.ReadDevices(arpPath, leasePath)
+	leases := sysinfo.ReadDHCPLeases("/data/misc/dhcp/dnsmasq.leases", leasePath)
+	bindingByLastIP := map[string]config.MACBinding{}
+	for _, b := range meta.MACBindings {
+		if b.LastIP != "" {
+			bindingByLastIP[b.LastIP] = b
+		}
+	}
 	// Ensure configured single-IP /32 devices show even before ARP warms
 	seen := map[string]bool{}
 	for i := range devices {
@@ -139,6 +229,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	usbIf := sysinfo.DetectUSBIface()
 	wanIf := sysinfo.DetectWANIface()
+	hotspot := sysinfo.DetectHotspot()
+	cellular := sysinfo.DetectCellular()
+	cellCfg := meta.Cellular
+	if cellCfg.Enabled && cellular.Active && cellular.Iface != "" && cellCfg.Iface != cellular.Iface {
+		if changed, err := s.Mgr.SyncCellularIface(cellular.Iface); err == nil && changed {
+			cellCfg.Iface = cellular.Iface
+		}
+	}
+	hotspotOb, _ := s.Mgr.GetHotspotOutbound()
+	var hsNet *net.IPNet
+	if hotspot.Subnet != "" {
+		_, hsNet, _ = net.ParseCIDR(hotspot.Subnet)
+	}
 	var enabledRules []config.RuleSpec
 	for _, r := range rules {
 		if r.IsEnabled() {
@@ -149,7 +252,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 				ip := strings.TrimSuffix(cidr, "/32")
 				if !seen[ip] {
 					seen[ip] = true
-					devices = append(devices, sysinfo.Device{IP: ip, Iface: usbIf, State: "CONFIGURED"})
+					devIf := usbIf
+					devSrc := "usb"
+					if hsNet != nil {
+						if ipObj := net.ParseIP(ip); ipObj != nil && hsNet.Contains(ipObj) {
+							devIf = hotspot.Iface
+							devSrc = "hotspot"
+						}
+					}
+					devices = append(devices, sysinfo.Device{IP: ip, Iface: devIf, Source: devSrc, State: "CONFIGURED"})
 				}
 			}
 		}
@@ -158,7 +269,37 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		if dm, ok := meta.Devices[devices[i].IP]; ok {
 			devices[i].Alias = dm.Alias
 		}
-		devices[i].Outbound = matchRuleForIP(devices[i].IP, enabledRules, finalOb)
+		if l, ok := leases[devices[i].IP]; ok {
+			if devices[i].MAC == "" {
+				devices[i].MAC = l.MAC
+			}
+			if devices[i].Hostname == "" {
+				devices[i].Hostname = l.Hostname
+			}
+		}
+		if b, ok := bindingByLastIP[devices[i].IP]; ok {
+			if devices[i].MAC == "" {
+				devices[i].MAC = b.MAC
+			}
+			if devices[i].Hostname == "" {
+				devices[i].Hostname = b.Hostname
+			}
+			if devices[i].Alias == "" {
+				devices[i].Alias = b.Alias
+			}
+		}
+		if devices[i].Source == "" {
+			if sysinfo.IsHotspotIface(devices[i].Iface) {
+				devices[i].Source = "hotspot"
+			} else {
+				devices[i].Source = "usb"
+			}
+		}
+		fallbackOb := finalOb
+		if devices[i].Source == "hotspot" && hotspotOb != "" {
+			fallbackOb = hotspotOb
+		}
+		devices[i].Outbound = matchRuleForIP(devices[i].IP, enabledRules, fallbackOb)
 	}
 	sort.Slice(devices, func(i, j int) bool { return devices[i].IP < devices[j].IP })
 
@@ -187,6 +328,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"rndis_ip":         sysinfo.ReadIfaceIP(usbIf),
 		"wlan_ip":          wlanCIDR,
 		"wlan_ip_only":     wlanIPOnly,
+		"hotspot":          hotspot,
+		"hotspot_outbound": hotspotOb,
+		"blocked_macs":     s.Mgr.ListBlockedMACs(),
+		"cellular":         cellular,
+		"cellular_config":  cellCfg,
+		"cellular_port":    meta.Ports[config.CellularOutboundTag],
 		"final_outbound":   finalOb,
 		"local_outbound":   localOb,
 		"node_count":       len(obs),
@@ -220,6 +367,31 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta := s.Mgr.LoadMeta()
+	_, leasePath := s.arpAndLeasePaths()
+	leases := sysinfo.ReadDHCPLeases("/data/misc/dhcp/dnsmasq.leases", leasePath)
+	bindingByIP := map[string]config.MACBinding{}
+	for _, b := range meta.MACBindings {
+		if b.LastIP != "" {
+			bindingByIP[b.LastIP] = b
+		}
+	}
+	for i := range rules {
+		r := &rules[i]
+		if strings.TrimSpace(r.Note) == "" && len(r.SourceIPCIDR) == 1 && len(r.IPCIDR) == 0 && len(r.DomainSuffix) == 0 && len(r.RuleSet) == 0 && strings.HasSuffix(r.SourceIPCIDR[0], "/32") {
+			ip := strings.TrimSuffix(r.SourceIPCIDR[0], "/32")
+			if dm, ok := meta.Devices[ip]; ok && strings.TrimSpace(dm.Alias) != "" {
+				r.Note = strings.TrimSpace(dm.Alias)
+			} else if b, ok := bindingByIP[ip]; ok && (strings.TrimSpace(b.Alias) != "" || strings.TrimSpace(b.Hostname) != "") {
+				if strings.TrimSpace(b.Alias) != "" {
+					r.Note = strings.TrimSpace(b.Alias)
+				} else {
+					r.Note = strings.TrimSpace(b.Hostname)
+				}
+			} else if l, ok := leases[ip]; ok && strings.TrimSpace(l.Hostname) != "" {
+				r.Note = strings.TrimSpace(l.Hostname)
+			}
+		}
+	}
 	writeJSON(w, 200, map[string]any{
 		"ok":             true,
 		"outbounds":      obs,
@@ -416,7 +588,35 @@ func (s *Server) handleAssignDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := s.Mgr.AssignDevice(req.IP, req.Outbound); err != nil {
+	mac, host := s.lookupMACAndHost(req.IP)
+	alias := strings.TrimSpace(s.Mgr.LoadMeta().Devices[req.IP].Alias)
+	defaultNote := alias
+	if defaultNote == "" {
+		defaultNote = strings.TrimSpace(host)
+	}
+	if err := s.Mgr.AssignDeviceWithNote(req.IP, req.Outbound, defaultNote); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if mac != "" {
+		_ = s.Mgr.BindDeviceMAC(mac, req.IP, req.Outbound, alias, host)
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req struct {
+		IP string `json:"ip"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.Mgr.RemoveDevice(req.IP); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
@@ -442,6 +642,215 @@ func (s *Server) handleAssignLocal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+func (s *Server) handleAssignHotspot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req struct {
+		Outbound string `json:"outbound"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.Mgr.SetHotspotOutbound(req.Outbound); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleToggleHotspot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req struct {
+		Enable bool `json:"enable"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	hs, err := sysinfo.ToggleHotspot(req.Enable)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":      true,
+		"hotspot": hs,
+	})
+}
+
+func (s *Server) closeClashConnectionsByIP(ip string) int {
+	ip = strings.TrimSpace(ip)
+	if ip == "" || s.ClashAddr == "" {
+		return 0
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + s.ClashAddr + "/connections")
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	var payload struct {
+		Connections []struct {
+			ID       string `json:"id"`
+			Metadata struct {
+				SourceIP string `json:"sourceIP"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&payload); err != nil {
+		return 0
+	}
+	closed := 0
+	for _, c := range payload.Connections {
+		if c.ID != "" && c.Metadata.SourceIP == ip {
+			req, err := http.NewRequest(http.MethodDelete, "http://"+s.ClashAddr+"/connections/"+c.ID, nil)
+			if err == nil {
+				if r2, err := client.Do(req); err == nil {
+					r2.Body.Close()
+					closed++
+				}
+			}
+		}
+	}
+	return closed
+}
+
+func (s *Server) handleBlockHotspotClient(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req struct {
+		MAC  string `json:"mac"`
+		IP   string `json:"ip"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	mac := strings.TrimSpace(req.MAC)
+	name := strings.TrimSpace(req.Name)
+	if mac == "" && req.IP != "" {
+		m, h := s.lookupMACAndHost(req.IP)
+		mac = m
+		if name == "" {
+			name = h
+		}
+	}
+	entry, err := s.Mgr.BlockMAC(mac, req.IP, name)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	deauthed := sysinfo.ApplyHotspotMACBlock(entry.MAC, req.IP, true)
+	closed := s.closeClashConnectionsByIP(req.IP)
+	writeJSON(w, 200, map[string]any{
+		"ok":       true,
+		"blocked":  entry,
+		"deauthed": deauthed,
+		"closed":   closed,
+	})
+}
+
+func (s *Server) handleUnblockHotspotClient(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req struct {
+		MAC string `json:"mac"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.Mgr.UnblockMAC(req.MAC); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	sysinfo.ApplyHotspotMACBlock(req.MAC, "", false)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleCellularConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req struct {
+		Enabled        bool   `json:"enabled"`
+		LockHostToWiFi *bool  `json:"lock_host_to_wifi"`
+		Iface          string `json:"iface"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	lockWiFi := true
+	if req.LockHostToWiFi != nil {
+		lockWiFi = *req.LockHostToWiFi
+	}
+	iface := strings.TrimSpace(req.Iface)
+	if req.Enabled {
+		// Ensure Android keeps cellular data online while Wi-Fi is connected, and disable Wi-Fi auto-fallback.
+		_ = exec.Command("settings", "put", "global", "mobile_data_always_on", "1").Run()
+		_ = exec.Command("settings", "put", "global", "wifi_watchdog_poor_network_test_enabled", "0").Run()
+		if iface == "" {
+			for i := 0; i < 6; i++ {
+				ci := sysinfo.DetectCellular()
+				if ci.Active && ci.Iface != "" {
+					iface = ci.Iface
+					break
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+		}
+	}
+	if err := s.Mgr.SetCellularConfig(req.Enabled, lockWiFi, iface); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	ci := sysinfo.DetectCellular()
+	writeJSON(w, 200, map[string]any{
+		"ok":              true,
+		"cellular":        ci,
+		"cellular_config": s.Mgr.GetCellularConfig(),
+	})
+}
+
+func (s *Server) handleCellularReconnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	// Toggle cellular data only (keeps wlan0 / host Wi-Fi 100% online) to obtain a fresh carrier LTE IP.
+	_ = exec.Command("svc", "data", "disable").Run()
+	time.Sleep(2 * time.Second)
+	_ = exec.Command("settings", "put", "global", "mobile_data_always_on", "1").Run()
+	_ = exec.Command("svc", "data", "enable").Run()
+	var ci sysinfo.CellularInfo
+	for i := 0; i < 16; i++ {
+		time.Sleep(500 * time.Millisecond)
+		ci = sysinfo.DetectCellular()
+		if ci.Active && ci.Iface != "" {
+			_, _ = s.Mgr.SyncCellularIface(ci.Iface)
+			break
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":              true,
+		"cellular":        ci,
+		"cellular_config": s.Mgr.GetCellularConfig(),
+	})
+}
+
 func (s *Server) handleDeviceAlias(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, 405, "method not allowed")
@@ -458,6 +867,9 @@ func (s *Server) handleDeviceAlias(w http.ResponseWriter, r *http.Request) {
 	if err := s.Mgr.SaveDeviceAlias(req.IP, req.Alias); err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if mac, host := s.lookupMACAndHost(req.IP); mac != "" {
+		_ = s.Mgr.BindDeviceMAC(mac, req.IP, "", req.Alias, host)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

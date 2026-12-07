@@ -87,6 +87,46 @@ func TestServerEndpointsAndLANFilter(t *testing.T) {
 		t.Fatalf("expected local outbound Hy2-Test, got %q err=%v", ob, err)
 	}
 
+	reqHotspot := httptest.NewRequest(http.MethodPost, "/api/hotspot/assign", bytes.NewBufferString(`{"outbound":"NTT-VLESS"}`))
+	reqHotspot.RemoteAddr = "192.168.42.252:50003"
+	rrHotspot := httptest.NewRecorder()
+	h.ServeHTTP(rrHotspot, reqHotspot)
+	if rrHotspot.Code != http.StatusOK {
+		t.Fatalf("expected 200 on hotspot assign, got %d: %s", rrHotspot.Code, rrHotspot.Body.String())
+	}
+	if ob, err := srv.Mgr.GetHotspotOutbound(); err != nil || ob != "NTT-VLESS" {
+		t.Fatalf("expected hotspot outbound NTT-VLESS, got %q err=%v", ob, err)
+	}
+	reqSt2 := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	reqSt2.RemoteAddr = "192.168.42.252:50011"
+	rrSt2 := httptest.NewRecorder()
+	h.ServeHTTP(rrSt2, reqSt2)
+	var st2 map[string]any
+	if err := json.Unmarshal(rrSt2.Body.Bytes(), &st2); err != nil {
+		t.Fatal(err)
+	}
+	if st2["hotspot_outbound"] != "NTT-VLESS" {
+		t.Fatalf("expected status hotspot_outbound NTT-VLESS, got %v", st2["hotspot_outbound"])
+	}
+
+	reqCell := httptest.NewRequest(http.MethodPost, "/api/cellular/config", bytes.NewBufferString(`{"enabled":true,"lock_host_to_wifi":true,"iface":"rmnet_data0"}`))
+	reqCell.RemoteAddr = "192.168.42.252:50012"
+	rrCell := httptest.NewRecorder()
+	h.ServeHTTP(rrCell, reqCell)
+	if rrCell.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cellular config enable, got %d: %s", rrCell.Code, rrCell.Body.String())
+	}
+	if !srv.Mgr.GetCellularConfig().Enabled || !srv.Mgr.GetCellularConfig().LockHostToWiFi {
+		t.Fatalf("expected cellular config enabled+locked, got %+v", srv.Mgr.GetCellularConfig())
+	}
+	reqCellOff := httptest.NewRequest(http.MethodPost, "/api/cellular/config", bytes.NewBufferString(`{"enabled":false,"lock_host_to_wifi":true}`))
+	reqCellOff.RemoteAddr = "192.168.42.252:50013"
+	rrCellOff := httptest.NewRecorder()
+	h.ServeHTTP(rrCellOff, reqCellOff)
+	if rrCellOff.Code != http.StatusOK {
+		t.Fatalf("expected 200 on cellular config disable, got %d: %s", rrCellOff.Code, rrCellOff.Body.String())
+	}
+
 	reqPort := httptest.NewRequest(http.MethodPost, "/api/nodes/port", bytes.NewBufferString(`{"tag":"Hy2-Test","port":20005}`))
 	reqPort.RemoteAddr = "192.168.42.252:50004"
 	rrPort := httptest.NewRecorder()

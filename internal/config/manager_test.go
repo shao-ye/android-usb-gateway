@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"s8-panel/internal/uri"
@@ -120,8 +121,8 @@ func TestMultiPortAndXrayBridgeSync(t *testing.T) {
 	}
 	rawCfg, _ := m.LoadRaw()
 	inbs := rawCfg["inbounds"].([]any)
-	if len(inbs) != 5 {
-		t.Fatalf("expected 3 core + 2 mixed inbounds, got %d", len(inbs))
+	if len(inbs) != 7 {
+		t.Fatalf("expected 5 core (incl. hotspot tproxy+dns) + 2 mixed inbounds, got %d", len(inbs))
 	}
 	// Route order: mixed-* rules must precede source_ip_cidr
 	rules := rawCfg["route"].(map[string]any)["rules"].([]any)
@@ -641,5 +642,358 @@ func TestPerSourceIPDNSSyncAndPruning(t *testing.T) {
 	}
 	if _, hasRules := dnsMap["rules"]; hasRules {
 		t.Fatalf("expected dns.rules removed when all source rules match dns.final, got %#v", dnsMap["rules"])
+	}
+}
+
+func TestHotspotOutboundAndDNSDetour(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "s8-gateway.json")
+	metaPath := filepath.Join(dir, "s8-panel-meta.json")
+	raw := `{
+  "dns": {
+    "servers": [
+      {"tag": "dns-direct", "type": "udp", "server": "223.5.5.5"},
+      {"tag": "dns-remote", "type": "tcp", "server": "8.8.8.8", "detour": "NTT"}
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {"type": "tproxy", "tag": "s8-tproxy", "listen": "0.0.0.0", "listen_port": 12345},
+    {"type": "tproxy", "tag": "s8-local-tproxy", "listen": "0.0.0.0", "listen_port": 12346},
+    {"type": "direct", "tag": "dns-in", "listen": "0.0.0.0", "listen_port": 15353}
+  ],
+  "outbounds": [
+    {"type": "direct", "tag": "direct"},
+    {"type": "vless", "tag": "NTT", "server": "1.1.1.1", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111"},
+    {"type": "vless", "tag": "COX", "server": "2.2.2.2", "server_port": 443, "uuid": "22222222-2222-2222-2222-222222222222"}
+  ],
+  "route": {
+    "rules": [
+      {"action": "sniff"},
+      {"protocol": "dns", "action": "hijack-dns"},
+      {"source_ip_cidr": ["192.168.42.252/32"], "action": "route", "outbound": "NTT"},
+      {"inbound": ["s8-local-tproxy"], "action": "route", "outbound": "direct"}
+    ],
+    "final": "NTT"
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{ConfigPath: cfgPath, MetaPath: metaPath}
+
+	// 1. NormalizeStoredConfig should auto-add s8-hotspot-tproxy (12347) and dns-hotspot (15354)
+	changed, err := m.NormalizeStoredConfig()
+	if err != nil || !changed {
+		t.Fatalf("expected NormalizeStoredConfig changed=true, got changed=%v err=%v", changed, err)
+	}
+	cfg, err := m.LoadRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbTags := map[string]bool{}
+	for _, im := range extractMapSlice(cfg["inbounds"]) {
+		inbTags[im["tag"].(string)] = true
+	}
+	if !inbTags["s8-hotspot-tproxy"] || !inbTags["dns-hotspot"] {
+		t.Fatalf("expected hotspot inbounds added, got %+v", inbTags)
+	}
+
+	// Default GetHotspotOutbound falls back to route.final when no explicit rule exists
+	if ob, err := m.GetHotspotOutbound(); err != nil || ob != "NTT" {
+		t.Fatalf("expected default hotspot outbound NTT, got %q err=%v", ob, err)
+	}
+
+	// 2. Assign hotspot to COX while host .252 stays on NTT
+	if err := m.SetHotspotOutbound("COX"); err != nil {
+		t.Fatal(err)
+	}
+	if ob, err := m.GetHotspotOutbound(); err != nil || ob != "COX" {
+		t.Fatalf("expected hotspot outbound COX, got %q err=%v", ob, err)
+	}
+
+	// Verify route rule ordering: source_ip_cidr (.252) -> s8-hotspot-tproxy (COX) -> s8-local-tproxy (direct)
+	cfg, _ = m.LoadRaw()
+	routeRules := extractMapSlice(cfg["route"].(map[string]any)["rules"])
+	srcIdx, hsIdx, localIdx := -1, -1, -1
+	for i, rm := range routeRules {
+		if _, ok := rm["source_ip_cidr"]; ok {
+			srcIdx = i
+		}
+		if hasInboundTag(rm, "s8-hotspot-tproxy") {
+			hsIdx = i
+		}
+		if hasInboundTag(rm, "s8-local-tproxy") {
+			localIdx = i
+		}
+	}
+	if !(srcIdx >= 0 && hsIdx > srcIdx && localIdx > hsIdx) {
+		t.Fatalf("unexpected rule order srcIdx=%d hsIdx=%d localIdx=%d rules=%#v", srcIdx, hsIdx, localIdx, routeRules)
+	}
+
+	// Verify DNS rules preserve .252->dns-remote AND add inbound [dns-hotspot, s8-hotspot-tproxy] -> dns-ob-COX
+	dnsMap := cfg["dns"].(map[string]any)
+	dnsRules := extractMapSlice(dnsMap["rules"])
+	if len(dnsRules) != 2 {
+		t.Fatalf("expected 2 DNS rules (.252->dns-remote, hotspot->dns-ob-COX), got %#v", dnsRules)
+	}
+	if dnsRules[0]["server"] != "dns-remote" || dnsRules[1]["server"] != "dns-ob-COX" {
+		t.Fatalf("unexpected DNS rules: %#v", dnsRules)
+	}
+	if !hasInboundTag(dnsRules[1], "dns-hotspot") || !hasInboundTag(dnsRules[1], "s8-hotspot-tproxy") {
+		t.Fatalf("expected hotspot DNS rule to match dns-hotspot and s8-hotspot-tproxy, got %#v", dnsRules[1])
+	}
+}
+
+func TestCellularDualWANAndAntiLeakLock(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "s8-gateway.json")
+	metaPath := filepath.Join(dir, "s8-panel-meta.json")
+	raw := `{
+  "dns": {
+    "servers": [
+      {"tag": "dns-direct", "type": "udp", "server": "223.5.5.5"},
+      {"tag": "dns-remote", "type": "tcp", "server": "8.8.8.8", "detour": "NTT"}
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {"type": "tproxy", "tag": "s8-tproxy", "listen": "0.0.0.0", "listen_port": 12345},
+    {"type": "tproxy", "tag": "s8-local-tproxy", "listen": "0.0.0.0", "listen_port": 12346},
+    {"type": "direct", "tag": "dns-in", "listen": "0.0.0.0", "listen_port": 15353}
+  ],
+  "outbounds": [
+    {"type": "direct", "tag": "direct"},
+    {"type": "vless", "tag": "NTT", "server": "1.1.1.1", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111"},
+    {"type": "socks", "tag": "XrayBridge", "server": "127.0.0.1", "server_port": 30001}
+  ],
+  "route": {
+    "rules": [
+      {"action": "sniff"},
+      {"protocol": "dns", "action": "hijack-dns"},
+      {"source_ip_cidr": ["192.168.42.252/32"], "action": "route", "outbound": "NTT"},
+      {"inbound": ["s8-local-tproxy"], "action": "route", "outbound": "direct"}
+    ],
+    "final": "NTT"
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{ConfigPath: cfgPath, MetaPath: metaPath}
+
+	// 1. Enable cellular dual-WAN with strict Wi-Fi anti-leak lock
+	if err := m.SetCellularConfig(true, true, "rmnet_data0"); err != nil {
+		t.Fatal(err)
+	}
+	// Assign both S8 hotspot and dedicated BitBrowser port 20099 to cellular-direct
+	if err := m.SetHotspotOutbound(CellularOutboundTag); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetNodePort(CellularOutboundTag, 20099); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := m.LoadRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	obByTag := map[string]map[string]any{}
+	cellCount := 0
+	for _, ob := range extractOutboundList(cfg) {
+		tag := ob["tag"].(string)
+		if tag == CellularOutboundTag {
+			cellCount++
+		}
+		obByTag[tag] = ob
+	}
+	if cellCount != 1 {
+		t.Fatalf("expected exactly 1 cellular-direct outbound after multiple saves, got %d", cellCount)
+	}
+	if obByTag[CellularOutboundTag]["bind_interface"] != "rmnet_data0" {
+		t.Fatalf("expected cellular-direct bound to rmnet_data0, got %#v", obByTag[CellularOutboundTag])
+	}
+	if obByTag["direct"]["bind_interface"] != "wlan0" || obByTag["NTT"]["bind_interface"] != "wlan0" {
+		t.Fatalf("expected direct & NTT hard-locked to wlan0, got direct=%#v NTT=%#v", obByTag["direct"], obByTag["NTT"])
+	}
+	if _, hasBind := obByTag["XrayBridge"]["bind_interface"]; hasBind {
+		t.Fatalf("must NOT bind loopback XrayBridge socks outbound to wlan0: %#v", obByTag["XrayBridge"])
+	}
+
+	// Verify DNS servers & rules
+	dnsMap := cfg["dns"].(map[string]any)
+	srvByTag := map[string]map[string]any{}
+	for _, s := range extractMapSlice(dnsMap["servers"]) {
+		srvByTag[s["tag"].(string)] = s
+	}
+	if srvByTag["dns-direct"]["bind_interface"] != "wlan0" {
+		t.Fatalf("expected dns-direct bound to wlan0, got %#v", srvByTag["dns-direct"])
+	}
+	if srvByTag[ManagedCellularDNSTag] == nil || srvByTag[ManagedCellularDNSTag]["detour"] != CellularOutboundTag {
+		t.Fatalf("expected dns-cellular server detouring via cellular-direct, got %#v", srvByTag[ManagedCellularDNSTag])
+	}
+	dnsRules := extractMapSlice(dnsMap["rules"])
+	foundMixedDNS, foundHotspotDNS := false, false
+	for _, dr := range dnsRules {
+		if hasInboundTag(dr, "mixed-20099") && dr["server"] == ManagedCellularDNSTag {
+			foundMixedDNS = true
+		}
+		if hasInboundTag(dr, "dns-hotspot") && dr["server"] == ManagedCellularDNSTag {
+			foundHotspotDNS = true
+		}
+	}
+	if !foundMixedDNS || !foundHotspotDNS {
+		t.Fatalf("expected mixed-20099 and dns-hotspot DNS rules to use dns-cellular, got %#v", dnsRules)
+	}
+
+	// Verify s8-cellular.conf written
+	confBytes, err := os.ReadFile(filepath.Join(dir, "s8-cellular.conf"))
+	if err != nil || !strings.Contains(string(confBytes), "ENABLED=1") || !strings.Contains(string(confBytes), "LOCK_WIFI=1") {
+		t.Fatalf("unexpected s8-cellular.conf: err=%v content=%q", err, string(confBytes))
+	}
+
+	// 2. Disable cellular dual-WAN and verify full clean rollback
+	if err := m.SetCellularConfig(false, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = m.LoadRaw()
+	for _, ob := range extractOutboundList(cfg) {
+		if ob["tag"] == CellularOutboundTag {
+			t.Fatalf("expected cellular-direct removed on disable")
+		}
+		if _, hasBind := ob["bind_interface"]; hasBind {
+			t.Fatalf("expected bind_interface cleared on disable for %v", ob["tag"])
+		}
+	}
+	if hsOb, _ := m.GetHotspotOutbound(); hsOb != "direct" {
+		t.Fatalf("expected hotspot outbound fallen back to direct on disable, got %q", hsOb)
+	}
+}
+
+func TestMACBindingAndIPDriftAutoMigration(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "s8-gateway.json")
+	metaPath := filepath.Join(dir, "s8-panel-meta.json")
+	raw := `{
+  "dns": {
+    "servers": [
+      {"tag": "dns-direct", "type": "udp", "server": "223.5.5.5"},
+      {"tag": "dns-remote", "type": "tcp", "server": "8.8.8.8", "detour": "NTT"}
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {"type": "tproxy", "tag": "s8-tproxy", "listen": "0.0.0.0", "listen_port": 12345},
+    {"type": "tproxy", "tag": "s8-local-tproxy", "listen": "0.0.0.0", "listen_port": 12346},
+    {"type": "direct", "tag": "dns-in", "listen": "0.0.0.0", "listen_port": 15353}
+  ],
+  "outbounds": [
+    {"type": "direct", "tag": "direct"},
+    {"type": "vless", "tag": "NTT", "server": "1.1.1.1", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111"},
+    {"type": "vless", "tag": "COX", "server": "2.2.2.2", "server_port": 443, "uuid": "22222222-2222-2222-2222-222222222222"}
+  ],
+  "route": {
+    "rules": [
+      {"action": "sniff"},
+      {"protocol": "dns", "action": "hijack-dns"},
+      {"source_ip_cidr": ["192.168.43.206/32"], "action": "route", "outbound": "COX"},
+      {"inbound": ["s8-local-tproxy"], "action": "route", "outbound": "direct"}
+    ],
+    "final": "NTT"
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{ConfigPath: cfgPath, MetaPath: metaPath}
+	if err := m.SaveDeviceAlias("192.168.43.206", "我的iPhone"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. First observation at .206 auto-bootstraps MAC binding
+	mig, err := m.SyncObservedDevices([]ObservedDevice{
+		{IP: "192.168.43.206", MAC: "82:2E:5C:EC:41:32", Hostname: "iPhone", Active: true},
+	})
+	if err != nil || len(mig) != 0 {
+		t.Fatalf("unexpected initial sync: mig=%v err=%v", mig, err)
+	}
+	ms := m.LoadMeta()
+	b, ok := ms.MACBindings["82:2e:5c:ec:41:32"]
+	if !ok || b.LastIP != "192.168.43.206" || b.Outbound != "COX" || b.Alias != "我的iPhone" {
+		t.Fatalf("unexpected bootstrapped MAC binding: %+v", b)
+	}
+
+	// 2. Simulate DHCP lease drift: same MAC reappears at new IP 192.168.43.118
+	mig, err = m.SyncObservedDevices([]ObservedDevice{
+		{IP: "192.168.43.118", MAC: "82:2e:5c:ec:41:32", Hostname: "iPhone", Active: true},
+	})
+	if err != nil || len(mig) != 1 {
+		t.Fatalf("expected 1 MAC drift migration, got mig=%v err=%v", mig, err)
+	}
+	_, rules, _, err := m.ExtractSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundNew, foundOld := false, false
+	for _, r := range rules {
+		for _, c := range r.SourceIPCIDR {
+			if c == "192.168.43.118/32" && r.Outbound == "COX" {
+				foundNew = true
+			}
+			if c == "192.168.43.206/32" {
+				foundOld = true
+			}
+		}
+	}
+	if !foundNew || foundOld {
+		t.Fatalf("expected .206/32 migrated to .118/32->COX, got rules=%+v", rules)
+	}
+	ms = m.LoadMeta()
+	if ms.Devices["192.168.43.118"].Alias != "我的iPhone" || ms.Devices["192.168.43.206"].Alias != "" {
+		t.Fatalf("expected alias migrated to .118, got devices=%+v", ms.Devices)
+	}
+	if ms.MACBindings["82:2e:5c:ec:41:32"].LastIP != "192.168.43.118" {
+		t.Fatalf("expected binding LastIP updated to .118, got %+v", ms.MACBindings["82:2e:5c:ec:41:32"])
+	}
+
+	// 3. RemoveDevice cleans up /32 rule, alias, and MAC binding
+	if err := m.RemoveDevice("192.168.43.118"); err != nil {
+		t.Fatal(err)
+	}
+	_, rules, _, _ = m.ExtractSummary()
+	for _, r := range rules {
+		for _, c := range r.SourceIPCIDR {
+			if c == "192.168.43.118/32" {
+				t.Fatalf("expected .118/32 rule deleted, got %+v", rules)
+			}
+		}
+	}
+	ms = m.LoadMeta()
+	if _, exists := ms.Devices["192.168.43.118"]; exists {
+		t.Fatalf("expected .118 alias deleted")
+	}
+	if _, exists := ms.MACBindings["82:2e:5c:ec:41:32"]; exists {
+		t.Fatalf("expected MAC binding deleted")
+	}
+
+	// 4. BlockMAC & UnblockMAC persist to metadata and s8-blocked-macs.txt
+	if _, err := m.BlockMAC("AA:BB:CC:DD:EE:FF", "192.168.43.88", "GuestPhone"); err != nil {
+		t.Fatal(err)
+	}
+	if list := m.ListBlockedMACs(); len(list) != 1 || list[0].MAC != "aa:bb:cc:dd:ee:ff" || list[0].Name != "GuestPhone" {
+		t.Fatalf("unexpected blocked list: %+v", list)
+	}
+	bFile, err := os.ReadFile(filepath.Join(dir, "s8-blocked-macs.txt"))
+	if err != nil || strings.TrimSpace(string(bFile)) != "aa:bb:cc:dd:ee:ff" {
+		t.Fatalf("unexpected s8-blocked-macs.txt: err=%v content=%q", err, string(bFile))
+	}
+	if err := m.UnblockMAC("aa:bb:cc:dd:ee:ff"); err != nil {
+		t.Fatal(err)
+	}
+	if list := m.ListBlockedMACs(); len(list) != 0 {
+		t.Fatalf("expected empty blocked list after unblock, got %+v", list)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "s8-blocked-macs.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected s8-blocked-macs.txt removed when empty")
 	}
 }

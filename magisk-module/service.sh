@@ -7,6 +7,10 @@ PANELPID=/data/local/tmp/s8-panel.pid
 XRAYPID=/data/local/tmp/s8-xray.pid
 WATCHPID=/data/local/tmp/s8-watchdog.pid
 USBIFFILE=/data/local/tmp/s8-usb-if
+HOTSPOTIFFILE=/data/local/tmp/s8-hotspot-if
+CELLIFFILE=/data/local/tmp/s8-cellular-if
+CELLCONF="$MODDIR/s8-cellular.conf"
+BLOCKMACFILE="$MODDIR/s8-blocked-macs.txt"
 BIN=/data/local/tmp/s8-sing-box
 PANELBIN=/data/local/tmp/s8-panel
 XRAYBIN=/data/local/tmp/s8-xray
@@ -91,17 +95,89 @@ detect_usb_if() {
   return 1
 }
 
+# Read optional dual-WAN cellular settings managed by s8-panel (ENABLED=1, LOCK_WIFI=1)
+read_cellular_conf() {
+  CELL_ENABLED=0
+  CELL_LOCK_WIFI=0
+  if [ -f "$CELLCONF" ]; then
+    while IFS='=' read -r k v; do
+      k=$(echo "$k" | tr -d '\r ')
+      v=$(echo "$v" | tr -d '\r ')
+      case "$k" in
+        ENABLED) [ "$v" = "1" ] && CELL_ENABLED=1 ;;
+        LOCK_WIFI) [ "$v" = "1" ] && CELL_LOCK_WIFI=1 ;;
+      esac
+    done < "$CELLCONF"
+  fi
+}
+
+# Detect active cellular interface (rmnet_data0..7 / ccmni0..3) with an IPv4 address
+detect_cellular_if() {
+  for path in /sys/class/net/rmnet_data* /sys/class/net/ccmni*; do
+    [ -d "$path" ] || continue
+    cand=${path##*/}
+    if ip link show dev "$cand" 2>/dev/null | grep -q "<.*UP"; then
+      if ip -4 addr show dev "$cand" 2>/dev/null | grep -q "inet "; then
+        echo "$cand"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 # Detect active WAN upstream interfaces (always include wlan0 plus current default-route cellular/ethernet dev)
 detect_wan_ifs() {
+  read_cellular_conf
   wans="wlan0"
+  if [ "$CELL_ENABLED" = "1" ] && [ "$CELL_LOCK_WIFI" = "1" ]; then
+    echo "$wans"
+    return
+  fi
   defdev=$(ip route get 8.8.8.8 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
   if [ -n "$defdev" ] && [ "$defdev" != "lo" ] && [ "$defdev" != "$USB_IF" ] && [ "$defdev" != "wlan0" ]; then
     case "$defdev" in
-      tun*|dummy*|rndis*|usb*|ncm*) ;;
+      tun*|dummy*|rndis*|usb*|ncm*|swlan*|ap*|softap*) ;;
       *) wans="$wans $defdev" ;;
     esac
   fi
   echo "$wans"
+}
+
+# Detect active Wi-Fi Sharing / SoftAP hotspot interfaces across Android 9-15 (swlan0, ap0, softap0, wlan1/wlan2)
+detect_hotspot_ifs() {
+  wans=" $(detect_wan_ifs) "
+  found=""
+  for path in /sys/class/net/swlan* /sys/class/net/ap* /sys/class/net/softap* /sys/class/net/wlan1 /sys/class/net/wlan2; do
+    [ -d "$path" ] || continue
+    cand=${path##*/}
+    [ "$cand" = "$USB_IF" ] && continue
+    case "$wans" in
+      *" $cand "*) continue ;;
+    esac
+    if ip link show dev "$cand" 2>/dev/null | grep -q "<.*UP"; then
+      if ip -4 addr show dev "$cand" 2>/dev/null | grep -q "inet "; then
+        found="$found $cand"
+      fi
+    fi
+  done
+  echo "$found"
+}
+
+# Resolve IPv4 subnet CIDR (e.g. 192.168.43.0/24) for a hotspot interface across main and netd tables
+get_iface_subnet() {
+  ifname="$1"
+  sub=$(ip -4 route show dev "$ifname" proto kernel 2>/dev/null | awk '$1 ~ /\//{print $1; exit}')
+  if [ -z "$sub" ]; then
+    sub=$(ip -4 route show table all dev "$ifname" proto kernel 2>/dev/null | awk '$1 ~ /\//{print $1; exit}')
+  fi
+  if [ -z "$sub" ]; then
+    ip_only=$(ip -4 addr show dev "$ifname" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)
+    if [ -n "$ip_only" ]; then
+      sub=$(echo "$ip_only" | awk -F. '{print $1"."$2"."$3".0/24"}')
+    fi
+  fi
+  echo "$sub"
 }
 
 # Pin USB gadget MAC address on both Android 9 legacy sysfs and Android 10-15 ConfigFS
@@ -155,6 +231,7 @@ ensure_rules() {
   sysctl -w "net.ipv4.conf.${USB_IF}.rp_filter=0" >/dev/null 2>&1 || true
 
   # Insert FORWARD rules at top (-I FORWARD 1) so they run before Android 10-15 tetherctrl_FORWARD / bw_FORWARD DROP
+  read_cellular_conf
   for wan in $(detect_wan_ifs); do
     ipt -C FORWARD -i "$USB_IF" -o "$wan" -j ACCEPT 2>/dev/null || ipt -I FORWARD 1 -i "$USB_IF" -o "$wan" -j ACCEPT 2>/dev/null || true
     ipt -C FORWARD -i "$wan" -o "$USB_IF" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || ipt -I FORWARD 1 -i "$wan" -o "$USB_IF" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
@@ -164,6 +241,38 @@ ensure_rules() {
     fi
   done
 
+  # Dual-WAN cellular support & strict anti-leak firewall when LOCK_WIFI=1
+  if [ "$CELL_ENABLED" = "1" ]; then
+    if [ "$(settings get global mobile_data_always_on 2>/dev/null)" != "1" ]; then
+      settings put global mobile_data_always_on 1 >/dev/null 2>&1 || true
+    fi
+    if [ "$(settings get global wifi_watchdog_poor_network_test_enabled 2>/dev/null)" != "0" ]; then
+      settings put global wifi_watchdog_poor_network_test_enabled 0 >/dev/null 2>&1 || true
+    fi
+    cell_if=$(detect_cellular_if 2>/dev/null || true)
+    if [ -n "$cell_if" ]; then
+      cell_ip=$(ip -4 addr show dev "$cell_if" 2>/dev/null | awk '/inet /{print $2; exit}')
+      echo "$cell_if $cell_ip" > "$CELLIFFILE" 2>/dev/null || true
+    else
+      rm -f "$CELLIFFILE" 2>/dev/null || true
+    fi
+    if [ "$CELL_LOCK_WIFI" = "1" ]; then
+      for cif in rmnet_data+ ccmni+; do
+        ipt -D FORWARD -i "$USB_IF" -o "$cif" -j ACCEPT 2>/dev/null || true
+        ipt -C FORWARD -i "$USB_IF" -o "$cif" -j DROP 2>/dev/null || ipt -I FORWARD 1 -i "$USB_IF" -o "$cif" -j DROP 2>/dev/null || true
+      done
+    else
+      for cif in rmnet_data+ ccmni+; do
+        ipt -D FORWARD -i "$USB_IF" -o "$cif" -j DROP 2>/dev/null || true
+      done
+    fi
+  else
+    rm -f "$CELLIFFILE" 2>/dev/null || true
+    for cif in rmnet_data+ ccmni+; do
+      ipt -D FORWARD -i "$USB_IF" -o "$cif" -j DROP 2>/dev/null || true
+    done
+  fi
+
   # Block external access to Web panel, DNS, and local mixed proxy ports on all WAN interfaces
   for extif in wlan+ rmnet_data+ ccmni+ eth+; do
     ipt -C INPUT -i "$extif" -p tcp --dport 8090 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$extif" -p tcp --dport 8090 -j DROP 2>/dev/null || true
@@ -171,6 +280,10 @@ ensure_rules() {
     ipt -C INPUT -i "$extif" -p tcp --dport 15353 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$extif" -p tcp --dport 15353 -j DROP 2>/dev/null || true
     ipt -C INPUT -i "$extif" -p tcp --dport 20000:29999 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$extif" -p tcp --dport 20000:29999 -j DROP 2>/dev/null || true
     ipt -C INPUT -i "$extif" -p udp --dport 20000:29999 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$extif" -p udp --dport 20000:29999 -j DROP 2>/dev/null || true
+  done
+  for wanif in wlan0 rmnet_data+ ccmni+ eth+; do
+    ipt -C INPUT -i "$wanif" -p udp --dport 15354 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$wanif" -p udp --dport 15354 -j DROP 2>/dev/null || true
+    ipt -C INPUT -i "$wanif" -p tcp --dport 15354 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$wanif" -p tcp --dport 15354 -j DROP 2>/dev/null || true
   done
 
   # Redirect DNS from USB clients into sing-box dns-in (port 15353)
@@ -208,6 +321,94 @@ ensure_rules() {
   fi
   ipt -t mangle -C PREROUTING -i "$USB_IF" -p tcp -j S8_TPROXY 2>/dev/null || ipt -t mangle -A PREROUTING -i "$USB_IF" -p tcp -j S8_TPROXY
   ipt -t mangle -C PREROUTING -i "$USB_IF" -p udp -j S8_TPROXY 2>/dev/null || ipt -t mangle -A PREROUTING -i "$USB_IF" -p udp -j S8_TPROXY
+
+  # Wi-Fi Sharing / SoftAP hotspot TPROXY chain (port 12347, mark 0x1) & DNS hijack (port 15354)
+  if ! ipt -t mangle -L S8_AP_TPROXY -n >/dev/null 2>&1; then
+    ipt -t mangle -N S8_AP_TPROXY 2>/dev/null || true
+    ipt -t mangle -F S8_AP_TPROXY
+    ipt -t mangle -A S8_AP_TPROXY -p tcp --dport 53 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -p udp --dport 53 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 0.0.0.0/8 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 10.0.0.0/8 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 100.64.0.0/10 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 127.0.0.0/8 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 169.254.0.0/16 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 172.16.0.0/12 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 192.168.0.0/16 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 224.0.0.0/4 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -d 240.0.0.0/4 -j RETURN
+    ipt -t mangle -A S8_AP_TPROXY -p tcp -j TPROXY --on-port 12347 --tproxy-mark 0x1/0x1
+    ipt -t mangle -A S8_AP_TPROXY -p udp -j TPROXY --on-port 12347 --tproxy-mark 0x1/0x1
+  fi
+
+  # Sync hotspot MAC blacklist chain (raw PREROUTING drops blocked devices before DHCP/DNS/TPROXY)
+  ipt -t raw -N S8_AP_BLOCK 2>/dev/null || true
+  ipt -t raw -F S8_AP_BLOCK 2>/dev/null || true
+  if [ -f "$BLOCKMACFILE" ]; then
+    while IFS= read -r bmac || [ -n "$bmac" ]; do
+      bmac=$(echo "$bmac" | tr -d '\r ' | tr 'A-Z' 'a-z')
+      [ -n "$bmac" ] || continue
+      ipt -t raw -A S8_AP_BLOCK -m mac --mac-source "$bmac" -j DROP 2>/dev/null || true
+    done < "$BLOCKMACFILE"
+  fi
+
+  ap_ifs=$(detect_hotspot_ifs)
+  ap_state=""
+  for apif in $ap_ifs; do
+    ap_cidr_ip=$(ip -4 addr show dev "$apif" 2>/dev/null | awk '/inet /{print $2; exit}')
+    ap_ip=$(echo "$ap_cidr_ip" | cut -d/ -f1)
+    ap_sub=$(get_iface_subnet "$apif")
+    [ -n "$ap_ip" ] && [ -n "$ap_sub" ] || continue
+    ap_state="${ap_state}${apif} ${ap_cidr_ip} ${ap_sub}\n"
+
+    ipt -t raw -C PREROUTING -i "$apif" -j S8_AP_BLOCK 2>/dev/null || ipt -t raw -I PREROUTING 1 -i "$apif" -j S8_AP_BLOCK 2>/dev/null || true
+
+    sysctl -w "net.ipv4.conf.${apif}.rp_filter=0" >/dev/null 2>&1 || true
+    ip route replace "$ap_sub" dev "$apif" src "$ap_ip" 2>/dev/null || true
+    ip rule list | grep -q "to $ap_sub lookup main" || ip rule add to "$ap_sub" lookup main pref 9002 2>/dev/null || true
+
+    for wan in $(detect_wan_ifs); do
+      ipt -C FORWARD -i "$apif" -o "$wan" -j ACCEPT 2>/dev/null || ipt -I FORWARD 1 -i "$apif" -o "$wan" -j ACCEPT 2>/dev/null || true
+      ipt -C FORWARD -i "$wan" -o "$apif" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || ipt -I FORWARD 1 -i "$wan" -o "$apif" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+      ipt -t nat -C POSTROUTING -s "$ap_sub" -o "$wan" -j MASQUERADE 2>/dev/null || ipt -t nat -A POSTROUTING -s "$ap_sub" -o "$wan" -j MASQUERADE 2>/dev/null || true
+    done
+    if [ "$CELL_ENABLED" = "1" ] && [ "$CELL_LOCK_WIFI" = "1" ]; then
+      for cif in rmnet_data+ ccmni+; do
+        ipt -D FORWARD -i "$apif" -o "$cif" -j ACCEPT 2>/dev/null || true
+        ipt -C FORWARD -i "$apif" -o "$cif" -j DROP 2>/dev/null || ipt -I FORWARD 1 -i "$apif" -o "$cif" -j DROP 2>/dev/null || true
+      done
+    else
+      for cif in rmnet_data+ ccmni+; do
+        ipt -D FORWARD -i "$apif" -o "$cif" -j DROP 2>/dev/null || true
+      done
+    fi
+
+    # Protect Web panel and USB-only ports from hotspot guests, while allowing redirected hotspot DNS (15354)
+    ipt -C INPUT -i "$apif" -p tcp --dport 8090 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$apif" -p tcp --dport 8090 -j DROP 2>/dev/null || true
+    ipt -C INPUT -i "$apif" -p udp --dport 15353 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$apif" -p udp --dport 15353 -j DROP 2>/dev/null || true
+    ipt -C INPUT -i "$apif" -p tcp --dport 15353 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$apif" -p tcp --dport 15353 -j DROP 2>/dev/null || true
+    ipt -C INPUT -i "$apif" -p tcp --dport 20000:29999 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$apif" -p tcp --dport 20000:29999 -j DROP 2>/dev/null || true
+    ipt -C INPUT -i "$apif" -p udp --dport 20000:29999 -j DROP 2>/dev/null || ipt -I INPUT 1 -i "$apif" -p udp --dport 20000:29999 -j DROP 2>/dev/null || true
+    ipt -C INPUT -i "$apif" -p udp --dport 15354 -j ACCEPT 2>/dev/null || ipt -I INPUT 1 -i "$apif" -p udp --dport 15354 -j ACCEPT 2>/dev/null || true
+    ipt -C INPUT -i "$apif" -p tcp --dport 15354 -j ACCEPT 2>/dev/null || ipt -I INPUT 1 -i "$apif" -p tcp --dport 15354 -j ACCEPT 2>/dev/null || true
+
+    if pidof s8-sing-box >/dev/null 2>&1; then
+      ipt -t nat -C PREROUTING -i "$apif" -p udp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || ipt -t nat -I PREROUTING 1 -i "$apif" -p udp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
+      ipt -t nat -C PREROUTING -i "$apif" -p tcp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || ipt -t nat -I PREROUTING 1 -i "$apif" -p tcp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
+      ipt -t mangle -C PREROUTING -i "$apif" -p tcp -j S8_AP_TPROXY 2>/dev/null || ipt -t mangle -A PREROUTING -i "$apif" -p tcp -j S8_AP_TPROXY 2>/dev/null || true
+      ipt -t mangle -C PREROUTING -i "$apif" -p udp -j S8_AP_TPROXY 2>/dev/null || ipt -t mangle -A PREROUTING -i "$apif" -p udp -j S8_AP_TPROXY 2>/dev/null || true
+    else
+      ipt -t nat -D PREROUTING -i "$apif" -p udp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
+      ipt -t nat -D PREROUTING -i "$apif" -p tcp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
+      ipt -t mangle -D PREROUTING -i "$apif" -p tcp -j S8_AP_TPROXY 2>/dev/null || true
+      ipt -t mangle -D PREROUTING -i "$apif" -p udp -j S8_AP_TPROXY 2>/dev/null || true
+    fi
+  done
+  if [ -n "$ap_state" ]; then
+    printf "%b" "$ap_state" > "$HOTSPOTIFFILE" 2>/dev/null || true
+  else
+    rm -f "$HOTSPOTIFFILE" 2>/dev/null || true
+  fi
 
   # On-device Android apps transparent proxy (port 12346, mark 0x2 -> 0x4)
   # Exempts sing-box mark 0xff, root/system UIDs (<10000), VPN tun+, and packages in exempt-packages.txt

@@ -45,10 +45,24 @@
       "udp_fragment": true
     },
     {
+      "type": "tproxy",
+      "tag": "s8-hotspot-tproxy",
+      "listen": "0.0.0.0",
+      "listen_port": 12347,
+      "tcp_fast_open": false,
+      "udp_fragment": true
+    },
+    {
       "type": "direct",
       "tag": "dns-in",
       "listen": "0.0.0.0",
       "listen_port": 15353
+    },
+    {
+      "type": "direct",
+      "tag": "dns-hotspot",
+      "listen": "0.0.0.0",
+      "listen_port": 15354
     }
   ],
   "outbounds": [

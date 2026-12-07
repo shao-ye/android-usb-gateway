@@ -110,13 +110,49 @@ func (g ProxyGroupSpec) Normalized() ProxyGroupSpec {
 	return g
 }
 
+const (
+	CellularOutboundTag   = "cellular-direct"
+	ManagedCellularDNSTag = "dns-cellular"
+)
+
+type CellularConfig struct {
+	Enabled        bool   `json:"enabled"`
+	LockHostToWiFi bool   `json:"lock_host_to_wifi"`
+	Iface          string `json:"iface,omitempty"`
+}
+
+type MACBinding struct {
+	MAC      string `json:"mac"`
+	LastIP   string `json:"last_ip"`
+	Outbound string `json:"outbound,omitempty"`
+	Alias    string `json:"alias,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
+}
+
+type BlockedMAC struct {
+	MAC       string `json:"mac"`
+	LastIP    string `json:"last_ip,omitempty"`
+	Name      string `json:"name,omitempty"`
+	BlockedAt string `json:"blocked_at,omitempty"`
+}
+
+type ObservedDevice struct {
+	IP       string
+	MAC      string
+	Hostname string
+	Active   bool
+}
+
 type MetaStore struct {
 	Devices     map[string]DeviceMeta   `json:"devices"`
+	MACBindings map[string]MACBinding   `json:"mac_bindings,omitempty"`
+	BlockedMACs map[string]BlockedMAC   `json:"blocked_macs,omitempty"`
 	Ports       map[string]int          `json:"ports,omitempty"`
 	XrayNodes   map[string]XrayNodeSpec `json:"xray_nodes,omitempty"`
 	Rules       []RuleSpec              `json:"rules,omitempty"`
 	Groups      []ProxyGroupSpec        `json:"groups,omitempty"`
 	TestResults map[string]TestResult   `json:"test_results,omitempty"`
+	Cellular    CellularConfig          `json:"cellular,omitempty"`
 }
 
 func (m *Manager) LoadRaw() (map[string]any, error) {
@@ -188,11 +224,23 @@ func (m *Manager) SaveDeviceAlias(key, alias string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ms := m.loadMetaUnlocked()
+	oldAlias := ms.Devices[key].Alias
 	alias = strings.TrimSpace(alias)
 	if alias == "" {
 		delete(ms.Devices, key)
 	} else {
 		ms.Devices[key] = DeviceMeta{Alias: alias}
+	}
+	if alias != "" && net.ParseIP(key) != nil {
+		cidr := key + "/32"
+		for i := range ms.Rules {
+			r := &ms.Rules[i]
+			if len(r.SourceIPCIDR) == 1 && len(r.IPCIDR) == 0 && len(r.DomainSuffix) == 0 && len(r.RuleSet) == 0 && r.SourceIPCIDR[0] == cidr {
+				if r.Note == "" || (oldAlias != "" && r.Note == oldAlias) {
+					r.Note = alias
+				}
+			}
+		}
 	}
 	if err := m.saveMetaUnlocked(ms); err != nil {
 		return err
@@ -255,6 +303,27 @@ func rulesEqual(a, b []RuleSpec) bool {
 		}
 	}
 	return true
+}
+
+func mergeMetaRules(metaRules, activeRules []RuleSpec) []RuleSpec {
+	if len(metaRules) == 0 {
+		return activeRules
+	}
+	var enabledInMeta []RuleSpec
+	for _, r := range metaRules {
+		if r.IsEnabled() {
+			enabledInMeta = append(enabledInMeta, r)
+		}
+	}
+	if rulesEqual(enabledInMeta, activeRules) {
+		normalized := make([]RuleSpec, len(metaRules))
+		for i, r := range metaRules {
+			normalized[i] = r
+			normalized[i].Enabled = boolPtr(r.IsEnabled())
+		}
+		return normalized
+	}
+	return activeRules
 }
 
 func (m *Manager) ExtractSummary() (outbounds []map[string]any, rules []RuleSpec, finalOutbound string, err error) {
@@ -404,7 +473,7 @@ func (m *Manager) UpsertNodesEx(newNodes []uri.ParsedNode, reqPorts []int, repla
 func (m *Manager) DeleteOutbound(tag string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if tag == "direct" || tag == "auto-select" || tag == "manual-select" {
+	if tag == "direct" || tag == CellularOutboundTag || tag == "auto-select" || tag == "manual-select" {
 		return fmt.Errorf("内置出站 %s 不可删除", tag)
 	}
 	cfg, err := m.loadRawUnlocked()
@@ -453,6 +522,12 @@ func (m *Manager) DeleteOutbound(tag string) error {
 	for i := range ms.Rules {
 		if ms.Rules[i].Outbound == tag {
 			ms.Rules[i].Outbound = fallback
+		}
+	}
+	for mac, b := range ms.MACBindings {
+		if b.Outbound == tag {
+			b.Outbound = fallback
+			ms.MACBindings[mac] = b
 		}
 	}
 	for i := range ms.Groups {
@@ -620,6 +695,12 @@ func (m *Manager) DeleteGroup(tag string) error {
 	for i := range ms.Rules {
 		if ms.Rules[i].Outbound == tag {
 			ms.Rules[i].Outbound = fallback
+		}
+	}
+	for mac, b := range ms.MACBindings {
+		if b.Outbound == tag {
+			b.Outbound = fallback
+			ms.MACBindings[mac] = b
 		}
 	}
 	if routeMap, ok := cfg["route"].(map[string]any); ok {
@@ -956,9 +1037,28 @@ func cleanRuleSets(raw []string) ([]string, error) {
 
 // AssignDevice routes a single client IP (/32) to the chosen outbound, updating or inserting after destination rules.
 func (m *Manager) AssignDevice(ipStr, outbound string) error {
+	return m.AssignDeviceWithNote(ipStr, outbound, "")
+}
+
+// AssignDeviceWithNote routes a single client IP (/32) to the chosen outbound and fills defaultNote if the rule has no note yet.
+func (m *Manager) AssignDeviceWithNote(ipStr, outbound, defaultNote string) error {
 	ipStr = strings.TrimSpace(ipStr)
+	defaultNote = strings.TrimSpace(defaultNote)
 	if net.ParseIP(ipStr) == nil {
 		return fmt.Errorf("无效 IP 地址: %q", ipStr)
+	}
+	if defaultNote == "" {
+		ms := m.LoadMeta()
+		if dm, ok := ms.Devices[ipStr]; ok && strings.TrimSpace(dm.Alias) != "" {
+			defaultNote = strings.TrimSpace(dm.Alias)
+		} else {
+			for _, b := range ms.MACBindings {
+				if b.LastIP == ipStr {
+					defaultNote = firstNonEmpty(b.Alias, b.Hostname)
+					break
+				}
+			}
+		}
 	}
 	cidr := ipStr + "/32"
 	_, rules, finalOb, err := m.ExtractSummary()
@@ -970,7 +1070,11 @@ func (m *Manager) AssignDevice(ipStr, outbound string) error {
 	for _, r := range rules {
 		if len(r.SourceIPCIDR) == 1 && len(r.IPCIDR) == 0 && len(r.DomainSuffix) == 0 && len(r.RuleSet) == 0 && r.SourceIPCIDR[0] == cidr {
 			if !updated {
-				nextRules = append(nextRules, RuleSpec{SourceIPCIDR: []string{cidr}, Outbound: outbound, Enabled: boolPtr(true), Note: r.Note})
+				note := r.Note
+				if strings.TrimSpace(note) == "" {
+					note = defaultNote
+				}
+				nextRules = append(nextRules, RuleSpec{SourceIPCIDR: []string{cidr}, Outbound: outbound, Enabled: boolPtr(true), Note: note})
 				updated = true
 			}
 			continue
@@ -982,7 +1086,7 @@ func (m *Manager) AssignDevice(ipStr, outbound string) error {
 		for insertIdx < len(nextRules) && (len(nextRules[insertIdx].IPCIDR) > 0 || len(nextRules[insertIdx].DomainSuffix) > 0 || len(nextRules[insertIdx].RuleSet) > 0) && len(nextRules[insertIdx].SourceIPCIDR) == 0 {
 			insertIdx++
 		}
-		newRule := RuleSpec{SourceIPCIDR: []string{cidr}, Outbound: outbound, Enabled: boolPtr(true)}
+		newRule := RuleSpec{SourceIPCIDR: []string{cidr}, Outbound: outbound, Enabled: boolPtr(true), Note: defaultNote}
 		withInserted := make([]RuleSpec, 0, len(nextRules)+1)
 		withInserted = append(withInserted, nextRules[:insertIdx]...)
 		withInserted = append(withInserted, newRule)
@@ -992,13 +1096,463 @@ func (m *Manager) AssignDevice(ipStr, outbound string) error {
 	return m.SaveRules(nextRules, finalOb)
 }
 
-func hasInboundTag(rule map[string]any, tag string) bool {
-	inb, ok := rule["inbound"].([]any)
-	if !ok {
-		return false
+// RemoveDevice deletes a device's dedicated /32 source_ip_cidr rule, saved alias, and any MAC binding for ipStr.
+func (m *Manager) RemoveDevice(ipStr string) error {
+	ipStr = strings.TrimSpace(ipStr)
+	if net.ParseIP(ipStr) == nil {
+		return fmt.Errorf("无效 IP 地址: %q", ipStr)
 	}
-	for _, item := range inb {
-		if s, _ := item.(string); s == tag {
+	cidr := ipStr + "/32"
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	activeRules, finalOb := extractRouteRules(cfg)
+	rules := mergeMetaRules(ms.Rules, activeRules)
+
+	rulesChanged := false
+	var kept []RuleSpec
+	for _, r := range rules {
+		if len(r.SourceIPCIDR) == 1 && len(r.IPCIDR) == 0 && len(r.DomainSuffix) == 0 && len(r.RuleSet) == 0 && r.SourceIPCIDR[0] == cidr {
+			rulesChanged = true
+			continue
+		}
+		kept = append(kept, r)
+	}
+
+	metaChanged := false
+	if _, ok := ms.Devices[ipStr]; ok {
+		delete(ms.Devices, ipStr)
+		metaChanged = true
+	}
+	for mac, b := range ms.MACBindings {
+		if b.LastIP == ipStr {
+			delete(ms.MACBindings, mac)
+			metaChanged = true
+		}
+	}
+
+	if rulesChanged {
+		routeMap, ok := cfg["route"].(map[string]any)
+		if !ok {
+			routeMap = map[string]any{"auto_detect_interface": true}
+		}
+		var built []map[string]any
+		for _, rm := range extractMapSlice(routeMap["rules"]) {
+			_, hasSrc := rm["source_ip_cidr"]
+			_, hasDst := rm["ip_cidr"]
+			_, hasDom := rm["domain_suffix"]
+			_, hasRS := rm["rule_set"]
+			if !hasSrc && !hasDst && !hasDom && !hasRS {
+				built = append(built, rm)
+			}
+		}
+		var savedMetaRules []RuleSpec
+		for _, r := range kept {
+			enabled := r.IsEnabled()
+			savedMetaRules = append(savedMetaRules, RuleSpec{
+				SourceIPCIDR: r.SourceIPCIDR,
+				IPCIDR:       r.IPCIDR,
+				DomainSuffix: r.DomainSuffix,
+				RuleSet:      r.RuleSet,
+				Outbound:     r.Outbound,
+				Enabled:      boolPtr(enabled),
+				Note:         r.Note,
+			})
+			if !enabled {
+				continue
+			}
+			entry := map[string]any{
+				"action":   "route",
+				"outbound": r.Outbound,
+			}
+			if len(r.SourceIPCIDR) > 0 {
+				entry["source_ip_cidr"] = r.SourceIPCIDR
+			}
+			if len(r.IPCIDR) > 0 {
+				entry["ip_cidr"] = r.IPCIDR
+			}
+			if len(r.DomainSuffix) > 0 {
+				entry["domain_suffix"] = r.DomainSuffix
+			}
+			if len(r.RuleSet) > 0 {
+				entry["rule_set"] = r.RuleSet
+			}
+			built = append(built, entry)
+		}
+		routeMap["rules"] = built
+		if finalOb != "" {
+			routeMap["final"] = finalOb
+		}
+		cfg["route"] = routeMap
+		ms.Rules = savedMetaRules
+		return m.applyConfigWithSyncUnlocked(cfg, ms)
+	}
+	if metaChanged {
+		return m.saveMetaUnlocked(ms)
+	}
+	return nil
+}
+
+// ListBlockedMACs returns all blocked hotspot MAC entries sorted by MAC.
+func (m *Manager) ListBlockedMACs() []BlockedMAC {
+	ms := m.LoadMeta()
+	out := make([]BlockedMAC, 0, len(ms.BlockedMACs))
+	for _, b := range ms.BlockedMACs {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].MAC < out[j].MAC })
+	return out
+}
+
+func (m *Manager) writeBlockedMACsFileUnlocked(ms MetaStore) {
+	if m.ConfigPath == "" {
+		return
+	}
+	p := filepath.Join(filepath.Dir(m.ConfigPath), "s8-blocked-macs.txt")
+	var macs []string
+	for mac := range ms.BlockedMACs {
+		if nm := normalizeMAC(mac); nm != "" {
+			macs = append(macs, nm)
+		}
+	}
+	sort.Strings(macs)
+	if len(macs) == 0 {
+		_ = os.Remove(p)
+		return
+	}
+	_ = os.WriteFile(p, []byte(strings.Join(macs, "\n")+"\n"), 0644)
+}
+
+// BlockMAC persists a hotspot client MAC to the blacklist and updates s8-blocked-macs.txt.
+func (m *Manager) BlockMAC(mac, lastIP, name string) (BlockedMAC, error) {
+	nm := normalizeMAC(mac)
+	if nm == "" {
+		return BlockedMAC{}, fmt.Errorf("无效 MAC 地址: %q", mac)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	if ms.BlockedMACs == nil {
+		ms.BlockedMACs = map[string]BlockedMAC{}
+	}
+	entry := BlockedMAC{
+		MAC:       nm,
+		LastIP:    strings.TrimSpace(lastIP),
+		Name:      strings.TrimSpace(name),
+		BlockedAt: time.Now().Format("2006-01-02 15:04:05"),
+	}
+	ms.BlockedMACs[nm] = entry
+	m.writeBlockedMACsFileUnlocked(ms)
+	if err := m.saveMetaUnlocked(ms); err != nil {
+		return BlockedMAC{}, err
+	}
+	return entry, nil
+}
+
+// UnblockMAC removes a MAC from the hotspot blacklist and updates s8-blocked-macs.txt.
+func (m *Manager) UnblockMAC(mac string) error {
+	nm := normalizeMAC(mac)
+	if nm == "" {
+		return fmt.Errorf("无效 MAC 地址: %q", mac)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	if ms.BlockedMACs != nil {
+		delete(ms.BlockedMACs, nm)
+	}
+	m.writeBlockedMACsFileUnlocked(ms)
+	return m.saveMetaUnlocked(ms)
+}
+
+func normalizeMAC(mac string) string {
+	mac = strings.ToLower(strings.TrimSpace(mac))
+	if mac == "" || mac == "00:00:00:00:00:00" {
+		return ""
+	}
+	if _, err := net.ParseMAC(mac); err != nil {
+		return ""
+	}
+	return mac
+}
+
+// BindDeviceMAC persists a MAC -> (LastIP, Outbound, Alias, Hostname) association so IP changes can be tracked automatically.
+func (m *Manager) BindDeviceMAC(mac, ipStr, outbound, alias, hostname string) error {
+	mac = normalizeMAC(mac)
+	ipStr = strings.TrimSpace(ipStr)
+	if mac == "" || net.ParseIP(ipStr) == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	if ms.MACBindings == nil {
+		ms.MACBindings = map[string]MACBinding{}
+	}
+	b := ms.MACBindings[mac]
+	b.MAC = mac
+	b.LastIP = ipStr
+	if strings.TrimSpace(outbound) != "" {
+		b.Outbound = strings.TrimSpace(outbound)
+	}
+	if strings.TrimSpace(alias) != "" {
+		b.Alias = strings.TrimSpace(alias)
+	}
+	if strings.TrimSpace(hostname) != "" {
+		b.Hostname = strings.TrimSpace(hostname)
+	}
+	ms.MACBindings[mac] = b
+	return m.saveMetaUnlocked(ms)
+}
+
+// SyncObservedDevices reconciles observed (MAC, IP) pairs with persisted MAC bindings.
+// If a MAC with an assigned /32 rule reappears at a new IP (e.g. after DHCP lease change or hotspot restart),
+// its /32 route rule, DNS detour, and device alias are atomically migrated to the new IP.
+func (m *Manager) SyncObservedDevices(observed []ObservedDevice) ([]string, error) {
+	if len(observed) == 0 {
+		return nil, nil
+	}
+	activeIPsByMAC := map[string]map[string]bool{}
+	activeMACByIP := map[string]string{}
+	obsByMAC := map[string]ObservedDevice{}
+	for _, o := range observed {
+		mac := normalizeMAC(o.MAC)
+		ip := strings.TrimSpace(o.IP)
+		if mac == "" || net.ParseIP(ip) == nil {
+			continue
+		}
+		o.MAC = mac
+		o.IP = ip
+		if o.Active {
+			if activeIPsByMAC[mac] == nil {
+				activeIPsByMAC[mac] = map[string]bool{}
+			}
+			activeIPsByMAC[mac][ip] = true
+			activeMACByIP[ip] = mac
+		}
+		if prev, exists := obsByMAC[mac]; !exists || (!prev.Active && o.Active) {
+			obsByMAC[mac] = o
+		}
+	}
+	if len(obsByMAC) == 0 {
+		return nil, nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return nil, err
+	}
+	ms := m.loadMetaUnlocked()
+	if ms.MACBindings == nil {
+		ms.MACBindings = map[string]MACBinding{}
+	}
+	if ms.Devices == nil {
+		ms.Devices = map[string]DeviceMeta{}
+	}
+
+	activeRules, finalOb := extractRouteRules(cfg)
+	rules := mergeMetaRules(ms.Rules, activeRules)
+
+	ruleIdxByIP := map[string]int{}
+	for i, r := range rules {
+		if len(r.SourceIPCIDR) == 1 && len(r.IPCIDR) == 0 && len(r.DomainSuffix) == 0 && len(r.RuleSet) == 0 && strings.HasSuffix(r.SourceIPCIDR[0], "/32") {
+			ip := strings.TrimSuffix(r.SourceIPCIDR[0], "/32")
+			if _, exists := ruleIdxByIP[ip]; !exists {
+				ruleIdxByIP[ip] = i
+			}
+		}
+	}
+
+	metaChanged := false
+	rulesChanged := false
+	var migrated []string
+
+	for mac, obs := range obsByMAC {
+		if len(activeIPsByMAC[mac]) > 1 {
+			continue
+		}
+		b, bound := ms.MACBindings[mac]
+		if !bound {
+			rIdx, hasRule := ruleIdxByIP[obs.IP]
+			dm, hasAlias := ms.Devices[obs.IP]
+			if hasRule || (hasAlias && dm.Alias != "") {
+				nb := MACBinding{
+					MAC:      mac,
+					LastIP:   obs.IP,
+					Alias:    dm.Alias,
+					Hostname: obs.Hostname,
+				}
+				if hasRule {
+					nb.Outbound = rules[rIdx].Outbound
+				}
+				ms.MACBindings[mac] = nb
+				metaChanged = true
+			}
+			continue
+		}
+
+		if obs.Hostname != "" && b.Hostname != obs.Hostname {
+			b.Hostname = obs.Hostname
+			ms.MACBindings[mac] = b
+			metaChanged = true
+		}
+
+		if b.LastIP == obs.IP {
+			if rIdx, hasRule := ruleIdxByIP[obs.IP]; hasRule {
+				if b.Outbound != rules[rIdx].Outbound {
+					b.Outbound = rules[rIdx].Outbound
+					ms.MACBindings[mac] = b
+					metaChanged = true
+				}
+			} else if b.Outbound != "" {
+				b.Outbound = ""
+				ms.MACBindings[mac] = b
+				metaChanged = true
+			}
+			if dm, ok := ms.Devices[obs.IP]; ok && dm.Alias != "" && b.Alias != dm.Alias {
+				b.Alias = dm.Alias
+				ms.MACBindings[mac] = b
+				metaChanged = true
+			}
+			continue
+		}
+
+		if !obs.Active {
+			continue
+		}
+		if activeMACByIP[b.LastIP] == mac {
+			continue
+		}
+
+		oldIP := b.LastIP
+		newIP := obs.IP
+		oldRuleIdx, hasOldRule := ruleIdxByIP[oldIP]
+		if hasOldRule {
+			if newRuleIdx, hasNewRule := ruleIdxByIP[newIP]; hasNewRule {
+				rules[newRuleIdx].Outbound = rules[oldRuleIdx].Outbound
+				rules[newRuleIdx].Enabled = boolPtr(true)
+				rules = append(rules[:oldRuleIdx], rules[oldRuleIdx+1:]...)
+			} else {
+				rules[oldRuleIdx].SourceIPCIDR = []string{newIP + "/32"}
+			}
+			ruleIdxByIP = map[string]int{}
+			for i, r := range rules {
+				if len(r.SourceIPCIDR) == 1 && len(r.IPCIDR) == 0 && len(r.DomainSuffix) == 0 && len(r.RuleSet) == 0 && strings.HasSuffix(r.SourceIPCIDR[0], "/32") {
+					ruleIdxByIP[strings.TrimSuffix(r.SourceIPCIDR[0], "/32")] = i
+				}
+			}
+			rulesChanged = true
+		}
+
+		alias := b.Alias
+		if dm, ok := ms.Devices[oldIP]; ok {
+			if dm.Alias != "" {
+				alias = dm.Alias
+			}
+			delete(ms.Devices, oldIP)
+			metaChanged = true
+		}
+		if alias != "" {
+			ms.Devices[newIP] = DeviceMeta{Alias: alias}
+			b.Alias = alias
+			metaChanged = true
+		}
+		b.LastIP = newIP
+		if obs.Hostname != "" {
+			b.Hostname = obs.Hostname
+		}
+		ms.MACBindings[mac] = b
+		metaChanged = true
+		if hasOldRule {
+			migrated = append(migrated, fmt.Sprintf("%s (%s): %s -> %s (%s)", mac, firstNonEmpty(b.Alias, b.Hostname, "device"), oldIP, newIP, b.Outbound))
+		}
+	}
+
+	if rulesChanged {
+		routeMap, ok := cfg["route"].(map[string]any)
+		if !ok {
+			routeMap = map[string]any{"auto_detect_interface": true}
+		}
+		var built []map[string]any
+		for _, rm := range extractMapSlice(routeMap["rules"]) {
+			_, hasSrc := rm["source_ip_cidr"]
+			_, hasDst := rm["ip_cidr"]
+			_, hasDom := rm["domain_suffix"]
+			_, hasRS := rm["rule_set"]
+			if !hasSrc && !hasDst && !hasDom && !hasRS {
+				built = append(built, rm)
+			}
+		}
+		var savedMetaRules []RuleSpec
+		for _, r := range rules {
+			enabled := r.IsEnabled()
+			savedMetaRules = append(savedMetaRules, RuleSpec{
+				SourceIPCIDR: r.SourceIPCIDR,
+				IPCIDR:       r.IPCIDR,
+				DomainSuffix: r.DomainSuffix,
+				RuleSet:      r.RuleSet,
+				Outbound:     r.Outbound,
+				Enabled:      boolPtr(enabled),
+				Note:         r.Note,
+			})
+			if !enabled {
+				continue
+			}
+			entry := map[string]any{
+				"action":   "route",
+				"outbound": r.Outbound,
+			}
+			if len(r.SourceIPCIDR) > 0 {
+				entry["source_ip_cidr"] = r.SourceIPCIDR
+			}
+			if len(r.IPCIDR) > 0 {
+				entry["ip_cidr"] = r.IPCIDR
+			}
+			if len(r.DomainSuffix) > 0 {
+				entry["domain_suffix"] = r.DomainSuffix
+			}
+			if len(r.RuleSet) > 0 {
+				entry["rule_set"] = r.RuleSet
+			}
+			built = append(built, entry)
+		}
+		routeMap["rules"] = built
+		if finalOb != "" {
+			routeMap["final"] = finalOb
+		}
+		cfg["route"] = routeMap
+		ms.Rules = savedMetaRules
+		if err := m.applyConfigWithSyncUnlocked(cfg, ms); err != nil {
+			return migrated, err
+		}
+		return migrated, nil
+	}
+	if metaChanged {
+		if err := m.saveMetaUnlocked(ms); err != nil {
+			return migrated, err
+		}
+	}
+	return migrated, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func hasInboundTag(rule map[string]any, tag string) bool {
+	for _, s := range extractStringSlice(rule["inbound"]) {
+		if s == tag {
 			return true
 		}
 	}
@@ -1077,12 +1631,292 @@ func (m *Manager) SetLocalOutbound(outbound string) error {
 	return m.applyConfigWithSyncUnlocked(cfg, ms)
 }
 
+// GetHotspotOutbound returns the outbound assigned to S8 Wi-Fi Sharing / SoftAP hotspot clients (s8-hotspot-tproxy).
+// If no explicit hotspot rule exists, it falls back to route.final (or "direct").
+func (m *Manager) GetHotspotOutbound() (string, error) {
+	cfg, err := m.LoadRaw()
+	if err != nil {
+		return "direct", err
+	}
+	fallback := "direct"
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		if f, _ := routeMap["final"].(string); f != "" {
+			fallback = f
+		}
+		if rawRules, ok := routeMap["rules"].([]any); ok {
+			for _, item := range rawRules {
+				if rm, ok := item.(map[string]any); ok && hasInboundTag(rm, "s8-hotspot-tproxy") {
+					if ob, _ := rm["outbound"].(string); ob != "" {
+						return ob, nil
+					}
+				}
+			}
+		}
+	}
+	return fallback, nil
+}
+
+// SetHotspotOutbound updates the default outbound for S8 Wi-Fi hotspot clients (s8-hotspot-tproxy) and hot-reloads.
+func (m *Manager) SetHotspotOutbound(outbound string) error {
+	outbound = strings.TrimSpace(outbound)
+	if outbound == "" {
+		return fmt.Errorf("未指定出口节点")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	obs := extractOutboundList(cfg)
+	foundOb := false
+	for _, ob := range obs {
+		if t, _ := ob["tag"].(string); t == outbound {
+			foundOb = true
+			break
+		}
+	}
+	if !foundOb {
+		return fmt.Errorf("出口节点 %q 不存在", outbound)
+	}
+	routeMap, ok := cfg["route"].(map[string]any)
+	if !ok {
+		routeMap = map[string]any{"auto_detect_interface": true}
+	}
+	var nextRules []any
+	updated := false
+	if rawRules, ok := routeMap["rules"].([]any); ok {
+		for _, item := range rawRules {
+			if rm, ok := item.(map[string]any); ok && hasInboundTag(rm, "s8-hotspot-tproxy") {
+				rm["action"] = "route"
+				rm["outbound"] = outbound
+				updated = true
+			}
+			nextRules = append(nextRules, item)
+		}
+	}
+	if !updated {
+		nextRules = append(nextRules, map[string]any{
+			"inbound":  []string{"s8-hotspot-tproxy"},
+			"action":   "route",
+			"outbound": outbound,
+		})
+	}
+	routeMap["rules"] = nextRules
+	cfg["route"] = routeMap
+	ms := m.loadMetaUnlocked()
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// GetCellularConfig returns the persisted dual-WAN cellular settings.
+func (m *Manager) GetCellularConfig() CellularConfig {
+	return m.LoadMeta().Cellular
+}
+
+// SetCellularConfig enables or disables the cellular-direct outbound and optional Wi-Fi anti-leak lock.
+func (m *Manager) SetCellularConfig(enabled, lockHostToWiFi bool, iface string) error {
+	iface = strings.TrimSpace(iface)
+	if enabled && iface == "" {
+		iface = "rmnet_data0"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	ms.Cellular = CellularConfig{
+		Enabled:        enabled,
+		LockHostToWiFi: lockHostToWiFi,
+		Iface:          iface,
+	}
+	if !enabled {
+		delete(ms.Ports, CellularOutboundTag)
+	}
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// SyncCellularIface updates cellular-direct's bind_interface when Android reassigns rmnet_dataX.
+func (m *Manager) SyncCellularIface(iface string) (bool, error) {
+	iface = strings.TrimSpace(iface)
+	if iface == "" {
+		return false, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	if !ms.Cellular.Enabled || ms.Cellular.Iface == iface {
+		return false, nil
+	}
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return false, err
+	}
+	ms.Cellular.Iface = iface
+	if err := m.applyConfigWithSyncUnlocked(cfg, ms); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *Manager) writeCellularConfUnlocked(cc CellularConfig) {
+	if m.ConfigPath == "" {
+		return
+	}
+	confPath := filepath.Join(filepath.Dir(m.ConfigPath), "s8-cellular.conf")
+	en := "0"
+	if cc.Enabled {
+		en = "1"
+	}
+	lk := "0"
+	if cc.Enabled && cc.LockHostToWiFi {
+		lk = "1"
+	}
+	content := fmt.Sprintf("ENABLED=%s\nLOCK_WIFI=%s\nIFACE=%s\n", en, lk, cc.Iface)
+	_ = os.WriteFile(confPath, []byte(content), 0644)
+}
+
+func isLoopbackHost(s string) bool {
+	s = strings.TrimSpace(strings.ToLower(s))
+	return s == "127.0.0.1" || s == "::1" || s == "localhost"
+}
+
+func syncCellularOutbounds(cfg map[string]any, ms *MetaStore) {
+	obs := extractOutboundList(cfg)
+	var next []map[string]any
+	hasCell := false
+	cellIf := strings.TrimSpace(ms.Cellular.Iface)
+	if cellIf == "" {
+		cellIf = "rmnet_data0"
+	}
+	lockWiFi := ms.Cellular.Enabled && ms.Cellular.LockHostToWiFi
+
+	for _, ob := range obs {
+		tag, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if tag == CellularOutboundTag {
+			// Always rebuild the single managed cellular-direct entry right after "direct" below.
+			continue
+		}
+		// Never bind local/meta outbounds or Xray loopback socks bridges to wlan0.
+		if tp != "selector" && tp != "urltest" && tp != "block" && tp != "dns" {
+			srv, _ := ob["server"].(string)
+			_, isXrayBridge := ms.XrayNodes[tag]
+			if tp == "socks" && (isLoopbackHost(srv) || isXrayBridge) {
+				delete(ob, "bind_interface")
+			} else if lockWiFi {
+				ob["bind_interface"] = "wlan0"
+			} else {
+				delete(ob, "bind_interface")
+			}
+		}
+		next = append(next, ob)
+		if tag == "direct" && ms.Cellular.Enabled && !hasCell {
+			next = append(next, map[string]any{
+				"type":           "direct",
+				"tag":            CellularOutboundTag,
+				"bind_interface": cellIf,
+			})
+			hasCell = true
+		}
+	}
+	if ms.Cellular.Enabled && !hasCell {
+		next = append(next, map[string]any{
+			"type":           "direct",
+			"tag":            CellularOutboundTag,
+			"bind_interface": cellIf,
+		})
+	}
+	cfg["outbounds"] = next
+
+	if !ms.Cellular.Enabled {
+		delete(ms.Ports, CellularOutboundTag)
+		if routeMap, ok := cfg["route"].(map[string]any); ok {
+			if f, _ := routeMap["final"].(string); f == CellularOutboundTag {
+				routeMap["final"] = "direct"
+			}
+			for _, rm := range extractMapSlice(routeMap["rules"]) {
+				if ob, _ := rm["outbound"].(string); ob == CellularOutboundTag {
+					rm["outbound"] = "direct"
+				}
+			}
+		}
+		for i := range ms.Rules {
+			if ms.Rules[i].Outbound == CellularOutboundTag {
+				ms.Rules[i].Outbound = "direct"
+			}
+		}
+		for mac, b := range ms.MACBindings {
+			if b.Outbound == CellularOutboundTag {
+				b.Outbound = "direct"
+				ms.MACBindings[mac] = b
+			}
+		}
+	}
+}
+
 func isReservedPort(p int) bool {
 	switch p {
-	case 53, 5353, 8090, 9090, 12345, 12346, 15353:
+	case 53, 5353, 8090, 9090, 12345, 12346, 12347, 15353, 15354:
 		return true
 	}
 	return p >= 30000 && p <= 32999
+}
+
+// ensureHotspotInbounds makes sure s8-hotspot-tproxy (12347) and dns-hotspot (15354) exist
+// whenever the config already uses transparent proxy inbounds, so upgrades require zero manual migration.
+func ensureHotspotInbounds(cfg map[string]any) bool {
+	inbs := extractMapSlice(cfg["inbounds"])
+	if len(inbs) == 0 {
+		return false
+	}
+	hasTproxy := false
+	hasHotspotTproxy := false
+	hasHotspotDNS := false
+	next := make([]any, 0, len(inbs)+2)
+	for _, im := range inbs {
+		tag, _ := im["tag"].(string)
+		tp, _ := im["type"].(string)
+		if tp == "tproxy" || tag == "s8-tproxy" {
+			hasTproxy = true
+		}
+		if tag == "s8-hotspot-tproxy" {
+			hasHotspotTproxy = true
+		}
+		if tag == "dns-hotspot" {
+			hasHotspotDNS = true
+		}
+		next = append(next, im)
+	}
+	if !hasTproxy {
+		return false
+	}
+	changed := false
+	if !hasHotspotTproxy {
+		next = append(next, map[string]any{
+			"type":          "tproxy",
+			"tag":           "s8-hotspot-tproxy",
+			"listen":        "0.0.0.0",
+			"listen_port":   12347,
+			"tcp_fast_open": false,
+			"udp_fragment":  true,
+		})
+		changed = true
+	}
+	if !hasHotspotDNS {
+		next = append(next, map[string]any{
+			"type":        "direct",
+			"tag":         "dns-hotspot",
+			"listen":      "0.0.0.0",
+			"listen_port": 15354,
+		})
+		changed = true
+	}
+	if changed {
+		cfg["inbounds"] = next
+	}
+	return changed
 }
 
 // applyConfigWithSyncUnlocked reconciles xray xhttp bridges, sing-box mixed inbounds, route rule ordering,
@@ -1100,8 +1934,12 @@ func (m *Manager) NormalizeStoredConfig() (bool, error) {
 	if changed {
 		cfg["outbounds"] = obs
 	}
+	if ensureHotspotInbounds(cfg) {
+		changed = true
+	}
 	beforeDNS, _ := json.Marshal(cfg["dns"])
-	syncDNSDetour(cfg, obs)
+	msNorm := m.loadMetaUnlocked()
+	syncDNSDetour(cfg, obs, msNorm.Cellular, msNorm.Ports)
 	afterDNS, _ := json.Marshal(cfg["dns"])
 	if string(beforeDNS) != string(afterDNS) {
 		changed = true
@@ -1142,6 +1980,7 @@ func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) 
 	if normalizeVMessOutbounds(obs) {
 		cfg["outbounds"] = obs
 	}
+	syncCellularOutbounds(cfg, &ms)
 	syncProxyGroups(cfg, &ms)
 	obs = extractOutboundList(cfg)
 	obByTag := map[string]map[string]any{}
@@ -1234,14 +2073,16 @@ func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) 
 		})
 	}
 	cfg["inbounds"] = nextInbounds
+	ensureHotspotInbounds(cfg)
 
-	// 3. Reorder route rules: hijack-dns -> sniff -> dns -> mixed-<port> rules -> ip_cidr / source_ip_cidr -> s8-local-tproxy
+	// 3. Reorder route rules: hijack-dns -> sniff -> dns -> mixed-<port> rules -> ip_cidr / source_ip_cidr -> s8-hotspot-tproxy -> s8-local-tproxy
 	routeMap, ok := cfg["route"].(map[string]any)
 	if !ok {
 		routeMap = map[string]any{"auto_detect_interface": true}
 	}
 	var headSysRules []any
 	var userRules []any
+	var hotspotRule any
 	var localRule any
 	for _, rm := range extractMapSlice(routeMap["rules"]) {
 		_, hasSrc := rm["source_ip_cidr"]
@@ -1253,6 +2094,10 @@ func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) 
 			continue
 		}
 		if hasInboundPrefix(rm, "mixed-") {
+			continue
+		}
+		if hasInboundTag(rm, "s8-hotspot-tproxy") {
+			hotspotRule = rm
 			continue
 		}
 		if hasInboundTag(rm, "s8-local-tproxy") {
@@ -1271,6 +2116,9 @@ func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) 
 		})
 	}
 	orderedRules = append(orderedRules, userRules...)
+	if hotspotRule != nil {
+		orderedRules = append(orderedRules, hotspotRule)
+	}
 	if localRule != nil {
 		orderedRules = append(orderedRules, localRule)
 	}
@@ -1278,13 +2126,14 @@ func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) 
 	cfg["route"] = routeMap
 
 	syncSelectorGroup(cfg, obs, ms.Groups)
-	syncDNSDetour(cfg, obs)
+	syncDNSDetour(cfg, obs, ms.Cellular, ms.Ports)
 	if err := syncRouteRuleSets(cfg, m.ConfigPath); err != nil {
 		return err
 	}
 	if err := m.validateWriteReloadUnlocked(cfg); err != nil {
 		return err
 	}
+	m.writeCellularConfUnlocked(ms.Cellular)
 	if err := m.saveMetaUnlocked(ms); err != nil {
 		return err
 	}
@@ -1412,6 +2261,23 @@ func (m *Manager) buildXrayConfig(obs []map[string]any, ms *MetaStore) (map[stri
 			xob[k] = v
 		}
 		xob["tag"] = outTag
+		if ms.Cellular.Enabled && ms.Cellular.LockHostToWiFi {
+			ss := map[string]any{}
+			if origSS, ok := xob["streamSettings"].(map[string]any); ok {
+				for k, v := range origSS {
+					ss[k] = v
+				}
+			}
+			so := map[string]any{}
+			if origSO, ok := ss["sockopt"].(map[string]any); ok {
+				for k, v := range origSO {
+					so[k] = v
+				}
+			}
+			so["interface"] = "wlan0"
+			ss["sockopt"] = so
+			xob["streamSettings"] = ss
+		}
 		xOutbounds = append(xOutbounds, xob)
 		xRules = append(xRules, map[string]any{
 			"type":        "field",
@@ -1608,7 +2474,7 @@ const managedDNSServerPrefix = "dns-ob-"
 
 // syncDNSDetour ensures remote DNS servers keep pointing to an existing outbound after node/rule edits,
 // and creates per-outbound DNS servers/rules so each source_ip_cidr device resolves DNS via its own outbound.
-func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
+func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig, ports map[string]int) {
 	dnsMap, ok := cfg["dns"].(map[string]any)
 	if !ok {
 		return
@@ -1632,23 +2498,29 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
 	}
 	fallback := firstProxy
 	if routeMap, ok := cfg["route"].(map[string]any); ok {
-		if f, _ := routeMap["final"].(string); f != "" && f != "direct" && f != "block" && validTags[f] {
+		if f, _ := routeMap["final"].(string); f != "" && f != "direct" && f != CellularOutboundTag && f != "block" && validTags[f] {
 			fallback = f
 		}
 	}
 
 	hasDirectDNS := false
+	hasCellularDNS := false
 	var remoteSrv map[string]any
 	remoteDetour := ""
 	var nextServers []any
 	for _, srv := range origServers {
 		tag, _ := srv["tag"].(string)
-		if strings.HasPrefix(tag, managedDNSServerPrefix) {
-			// Rebuild managed per-outbound DNS servers from active route rules below.
+		if strings.HasPrefix(tag, managedDNSServerPrefix) || tag == ManagedCellularDNSTag {
+			// Rebuild managed per-outbound & cellular DNS servers below.
 			continue
 		}
 		if tag == "dns-direct" {
 			hasDirectDNS = true
+			if cell.Enabled && cell.LockHostToWiFi {
+				srv["bind_interface"] = "wlan0"
+			} else {
+				delete(srv, "bind_interface")
+			}
 		}
 		detour, hasDetour := srv["detour"].(string)
 		if hasDetour || tag == "dns-remote" {
@@ -1669,12 +2541,28 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
 		nextServers = append(nextServers, srv)
 	}
 
+	if cell.Enabled && validTags[CellularOutboundTag] {
+		nextServers = append(nextServers, map[string]any{
+			"tag":    ManagedCellularDNSTag,
+			"type":   "udp",
+			"server": "223.5.5.5",
+			"detour": CellularOutboundTag,
+		})
+		hasCellularDNS = true
+	}
+
 	dnsFinal, _ := dnsMap["final"].(string)
 	addedByOutbound := map[string]string{}
 	ensureServerForOutbound := func(ob string) string {
 		if ob == "direct" {
 			if hasDirectDNS {
 				return "dns-direct"
+			}
+			return ""
+		}
+		if ob == CellularOutboundTag {
+			if hasCellularDNS {
+				return ManagedCellularDNSTag
 			}
 			return ""
 		}
@@ -1711,6 +2599,12 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
 			}
 			return ""
 		}
+		if ob == CellularOutboundTag {
+			if hasCellularDNS {
+				return ManagedCellularDNSTag
+			}
+			return ""
+		}
 		if ob == "" || ob == "block" || !validTags[ob] {
 			return ""
 		}
@@ -1729,10 +2623,19 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
 		targetTag string
 	}
 	var srcRules []srcDNSRule
+	hotspotOutbound := ""
+	hotspotTargetTag := ""
 
 	if routeMap, ok := cfg["route"].(map[string]any); ok {
 		for _, rm := range extractMapSlice(routeMap["rules"]) {
 			ob, _ := rm["outbound"].(string)
+			if hasInboundTag(rm, "s8-hotspot-tproxy") {
+				if tgt := targetTagForOutbound(ob); tgt != "" {
+					hotspotOutbound = ob
+					hotspotTargetTag = tgt
+				}
+				continue
+			}
 			doms := extractStringSlice(rm["domain_suffix"])
 			if hasDirectDNS && ob == "direct" {
 				for _, d := range doms {
@@ -1757,10 +2660,13 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
 		}
 	}
 
-	// Trim trailing source_ip_cidr rules that already match dns.final so configs stay minimal
-	// while preserving earlier rules that prevent shadowing by broader subsequent rules.
-	for len(srcRules) > 0 && dnsFinal != "" && srcRules[len(srcRules)-1].targetTag == dnsFinal {
-		srcRules = srcRules[:len(srcRules)-1]
+	// Trim trailing source_ip_cidr rules that already match dns.final only when no distinct
+	// hotspot DNS inbound rule follows them (avoiding shadowing per-device hotspot overrides).
+	hasDistinctHotspotDNS := hotspotTargetTag != "" && hotspotTargetTag != dnsFinal
+	if !hasDistinctHotspotDNS {
+		for len(srcRules) > 0 && dnsFinal != "" && srcRules[len(srcRules)-1].targetTag == dnsFinal {
+			srcRules = srcRules[:len(srcRules)-1]
+		}
 	}
 
 	if hasDirectDNS && len(directDomains) > 0 {
@@ -1778,6 +2684,22 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any) {
 			"source_ip_cidr": sr.cidrs,
 			"server":         srvTag,
 		})
+	}
+	if hasCellularDNS && ports != nil {
+		if p := ports[CellularOutboundTag]; p > 0 {
+			dnsRules = append([]map[string]any{{
+				"inbound": []string{fmt.Sprintf("mixed-%d", p)},
+				"server":  ManagedCellularDNSTag,
+			}}, dnsRules...)
+		}
+	}
+	if hasDistinctHotspotDNS {
+		if srvTag := ensureServerForOutbound(hotspotOutbound); srvTag != "" {
+			dnsRules = append(dnsRules, map[string]any{
+				"inbound": []string{"dns-hotspot", "s8-hotspot-tproxy"},
+				"server":  srvTag,
+			})
+		}
 	}
 
 	dnsMap["servers"] = nextServers

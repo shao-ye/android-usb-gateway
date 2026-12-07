@@ -83,6 +83,23 @@
         </table>
       </div>
 
+      <div class="box" id="cellularBox">
+        <div class="box-head">
+          <h2><span data-i18n="cell.title">手机卡双线出口（4G 原生直连）</span> <span class="badge" id="cellStatusBadge">-</span></h2>
+          <div class="actions">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;">
+              <input type="checkbox" id="cellLockWifiChk" checked onchange="onCellularLockChange()" />
+              <span data-i18n="cell.lock_wifi">硬锁主机仅走 Wi-Fi（防偷跑）</span>
+            </label>
+            <button class="btn secondary sm hidden" id="btnCellPort" onclick="assignCellularPort()" data-i18n="cell.bind_port">分配指纹浏览器 4G 端口</button>
+            <button class="btn secondary sm hidden" id="btnCellCopyPort" onclick="copyCellularPort()"></button>
+            <button class="btn secondary sm hidden" id="btnCellReconnect" onclick="reconnectCellular()" data-i18n="cell.reconnect">重连 4G 换 IP</button>
+            <button class="btn sm" id="btnCellToggle" onclick="toggleCellular()" data-i18n="cell.enable">启用双线出口</button>
+          </div>
+        </div>
+        <p class="hint" id="cellInfoHint" data-i18n-html="cell.hint_off">启用后将同时保持家里 Wi-Fi 与手机卡 4G 双在线，新增 <code>cellular-direct</code> 出口供 <strong>S8 热点</strong> 或 <strong>指纹浏览器多端口</strong> 使用；勾选「硬锁主机仅走 Wi-Fi」后，即使家里断网，主机也绝不偷跑 1 字节手机卡流量。</p>
+      </div>
+
       <div class="box">
         <div class="box-head">
           <h2><span data-i18n="upd.title">在线检查与一键升级</span> <span class="badge" id="panelVerBadge">dev</span></h2>

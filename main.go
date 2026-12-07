@@ -71,6 +71,7 @@ func main() {
 		ClashAddr:  *clashAddr,
 		AllowAnyIP: *allowAny,
 	}
+	go srv.StartDeviceSync(ctx)
 
 	httpSrv := &http.Server{
 		Addr:              *listen,

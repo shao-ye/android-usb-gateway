@@ -43,6 +43,13 @@ Wi-Fi / 流量 ──▶ 闲置安卓手机（透明代理直接跑在手机上�
   - **多虚拟机一机多 IP 透明隔离**：在 Windows / Linux 宿主机上把多台 VMware / Hyper-V / VirtualBox 虚拟机网卡桥接到手机 USB 网卡，分配同网段不同静态 IP（如宿主机 `192.168.42.252`、虚拟机 A `192.168.42.10`、虚拟机 B `192.168.42.11`，网关/DNS 均填 `192.168.42.129`），即可在首页为每台机器**单独指定不同代理节点、智能代理组或 `direct` 直连**。
   - **系统级全协议零配置**：所有虚拟机与宿主机内部无需安装任何代理客户端，TCP/UDP 全流量透明走各自指定出口，彻底隔离环境；支持自动 ARP 发现、**「+ 手动分配 IP」提前预配未开机设备**、自定义备注，以及实时在线状态与活跃连接数监控。
   - **手机本机独立出口（零 `VpnService` 冲突）**：首页同时独立接管手机自身桌面应用（`uid ≥ 10000`，经内核 `TPROXY :12346`），可随时与电脑/虚拟机分开切换为直连或指定节点，不占用 Android VPN 通道。
+- **手机 Wi-Fi 共享热点独立透明代理 + 远程管控（`v1.4.0` 新增）**：
+  - **热点与电脑彻底独立分流**：自动接管 Android 9~15 热点接口（`swlan0` / `ap0` / `softap0` / `wlan1`）并走独立 `TPROXY :12347` 与独立防泄漏 DNS（`:15354`），连热点的手机/平板零配置全透明走专属出口，与 USB 主机互不干扰；支持三星等 RSDB 机型在不断家里 5GHz Wi-Fi 的前提下并发开启 2.4GHz 热点。
+  - **折叠树形管理 + 远程一键开关 + 踢出拉黑**：首页 `S8 热点` 行支持一键远程开关手机热点、展开/折叠查看所有热点子设备、为单台手机单独覆写出口、或一键 **「踢出拉黑 / 解除拉黑」**（`iptables raw PREROUTING` 按 MAC 零字节拦截 + Clash API 秒掐连接 + `hostapd` 踢出）。
+  - **按 MAC 自动追踪 IP 漂移**：为设备分配出口或备注后自动持久化绑定 MAC，哪怕 DHCP 租约过期或重开热点换了新 IP，后台每 5 秒自动将 `/32` 分流规则、DNS 防泄漏规则与备注无缝迁至新 IP，同时支持设备行一键删除配置与自动补全规则备注。
+- **SIM 卡 4G 双线原生直连 + 防偷跑硬锁（`v1.4.0` 新增）**：
+  - **家里 Wi-Fi + 手机卡 4G 双线并发**：在面板一键启用 `cellular-direct` 出口，同时保持 `wlan0` 与蜂窝 `rmnet_data*` 双在线，既可直接分配给热点设备拿运营商原生 4G IP，也可一键分配独立 `SOCKS5/HTTP` 多端口供指纹浏览器独占原生 4G 住宅 IP，并支持面板 **「重连 4G 换 IP」**（不掉电脑 Wi-Fi）。
+  - **双保险防偷跑流量**：启用「硬锁主机仅走 Wi-Fi」后，所有常规代理、直连与 Xray 出站均硬绑定 `wlan0`，同时内核 `FORWARD` 链拦截 `rndis0/热点 → rmnet_data+`，即使家里断网，主机也绝不偷跑 1 字节手机卡流量。
 - **单机多端口独立出口（Mixed：SOCKS5 + HTTP，免本机代理软件）**：
   - 在「节点管理」中可为**任意节点、智能代理组或 `direct` 直连**一键自动分配（`20001+`）或自定义独立监听端口，**同一端口同时兼容 SOCKS5 与 HTTP 协议**，点击「复制」即可直填使用。
   - **与全局透明代理并行互不干扰**：电脑默认流量继续走 USB `TPROXY` 分流，而 BitBrowser / AdsPower / HubStudio 等指纹浏览器各窗口、虚拟机或脚本只需填入 `192.168.42.129:对应端口` 即可各自独占不同出口 IP，无需在电脑上运行任何代理软件。
@@ -300,6 +307,13 @@ Wi-Fi / Cellular ──▶ Spare Android Phone (transparent proxy runs ON the ph
   - **One Host, Multiple VMs, Independent Egress IPs**: Bridge VMware / Hyper-V / VirtualBox VMs to the phone's USB adapter on `192.168.42.0/24` with distinct static IPs (e.g. host `.252`, VM-A `.10`, VM-B `.11`; gateway & DNS `192.168.42.129`) and assign each machine its own node, Smart Proxy Group, or `direct` egress directly from the Overview dashboard — zero in-guest proxy software, full TCP/UDP transparent isolation.
   - **Auto-Discovery + Pre-Provisioning**: Automatically detects connected devices via ARP with live online state, MAC address, and active connection counts; supports **"+ Assign IP Manually"** to pre-configure offline VMs with custom labels before boot.
   - **Independent Phone Local Routing (Zero `VpnService` Conflict)**: Routes the Android device's own user apps (`uid ≥ 10000`) through kernel `TPROXY :12346` with its own independent outbound selector, without occupying Android's VPN slot.
+- **Phone Wi-Fi Sharing Hotspot Transparent Proxy & Remote Control (New in `v1.4.0`)**:
+  - **Independent Hotspot Egress**: Automatically captures Android 9–15 SoftAP / Wi-Fi Sharing interfaces (`swlan0` / `ap0` / `softap0` / `wlan1`) via dedicated `TPROXY :12347` and isolated DNS (`:15354`), giving connected phones/tablets zero-config transparent routing separate from the USB host PC (supports concurrent 5 GHz upstream Wi-Fi + 2.4 GHz RSDB hotspot on Samsung devices).
+  - **Collapsible Client Tree, Remote Toggle & Kick/Block**: Toggle the phone's Wi-Fi Sharing hotspot directly from the Web console, expand/collapse connected hotspot clients under the hotspot row, override egress per client, or **Kick & Block / Unblock** unwanted MACs (kernel `raw PREROUTING` MAC drop + instant Clash connection termination + best-effort `hostapd` deauth).
+  - **MAC-Based IP Drift Auto-Migration**: Automatically binds assigned devices by MAC so if DHCP reassigns a new IP after a lease refresh or hotspot restart, `/32` route rules, DNS detours, and labels migrate seamlessly within 5 seconds; includes 1-click device config removal and auto-populated rule notes.
+- **SIM 4G Cellular Dual-WAN Direct Egress & Anti-Leak Wi-Fi Lock (New in `v1.4.0`)**:
+  - **Concurrent Home Wi-Fi + SIM 4G**: Enable `cellular-direct` in one click to keep both `wlan0` and cellular `rmnet_data*` online simultaneously — assign native carrier 4G IPs to hotspot clients or bind a dedicated `SOCKS5/HTTP` mixed port for antidetect browser profiles, plus **1-click Rotate 4G IP** without dropping the host PC's Wi-Fi.
+  - **Dual-Layer Zero-Leak Protection**: With **Lock host to Wi-Fi only** enabled, all regular proxies, `direct`, and Xray outbounds hard-bind to `wlan0` while kernel `FORWARD` drops `rndis0/hotspot → rmnet_data+`, guaranteeing zero cellular fallback even if home Wi-Fi goes down.
 - **Per-Node & Per-Group Multi-Port Egress (`mixed` SOCKS5 + HTTP, Zero Desktop Client)**:
   - Assign a dedicated `mixed` port (`20001+`, one-click auto-assign or custom) to **any node, smart proxy group, or `direct`** — each port speaks both SOCKS5 and HTTP simultaneously and binds exclusively to the USB subnet (`192.168.42.129`) & loopback.
   - Runs **in parallel with USB `TPROXY`** without interfering with system-wide routing: ideal for **antidetect browsers** (BitBrowser, AdsPower, HubStudio — one unique egress IP per profile with zero desktop proxy client), VMs, or CLI tools (`curl -x socks5h://192.168.42.129:20001 https://ip.sb`).
