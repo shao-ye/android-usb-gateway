@@ -89,7 +89,7 @@ Wi-Fi / 流量 ──▶ 闲置安卓手机（透明代理直接跑在手机上�
 
 #### 节点管理与多端口映射（SOCKS5 / HTTP 独立端口 + 延迟测速）
 
-![节点管理与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes.png)
+![节点管理与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-v141.png)
 
 > **多端口独立出口用法**：
 > 1. 点击右上角 **「自动分配端口 (20001+)」** 批量生成，或在单行输入端口后点 **「设端口」**（支持普通节点、智能代理组与 `direct`）。
@@ -354,7 +354,7 @@ Wi-Fi / Cellular ──▶ Spare Android Phone (transparent proxy runs ON the ph
 
 #### Nodes & Multi-Port Egress (SOCKS5 / HTTP Mixed Ports + Latency Probe)
 
-![Nodes & Multi-Port Egress](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-en.png)
+![Nodes & Multi-Port Egress](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-en-v141.png)
 
 > **How to Use Multi-Port Egress**:
 > 1. Click **"Auto-Assign Ports (20001+)"** for batch assignment or type a custom port and click **"Set"** (works for single nodes, Smart Proxy Groups, and `direct`).
