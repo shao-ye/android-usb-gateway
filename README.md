@@ -18,7 +18,7 @@
 
 **不用买软路由、不用刷 OpenWrt 旁路由——把闲置的已 Root 安卓手机用一根 USB 线插上电脑，直接替代一台 OpenWrt 透明代理路由器。**
 
-- **插线即上网、即透明代理，拔线即恢复**：不用改动家里主路由器，也不用往电脑或虚拟机里装任何代理客户端；手机通过 USB 网卡直接接管电脑及多台桥接虚拟机的全部路由、防污染 DNS 与规则分流，且每台机器可各自指定不同出口 IP。
+- **与原安卓系统无损共存，插线即用、拔线即恢复**：以 Magisk / KernelSU / APatch 模块形式后台运行，**不用刷掉原手机系统**（手机照常当正常安卓机用，卸载模块即可彻底还原）；不用改动家里主路由器，也不用往电脑或虚拟机里装任何代理客户端，一根 USB 线接管宿主机与多台桥接虚拟机的全部路由、防污染 DNS 与规则分流，每台机器可各自指定不同出口 IP。
 - **像进 OpenWrt 后台一样可视化管理，还多了进阶玩法**：内置纯 Go 中英双语 Web 控制台，在透明路由之外原生支持**单机多端口（SOCKS5/HTTP）供指纹浏览器多窗口分 IP**、**智能代理组多维评分无感热切换**、**面板一键在线热升级**、**Cloudflare 零知识加密云同步**与 **TWRP 离线整机备份**（兼容三星 S8 及 Android 9~15 通用）。
 
 > 技术栈：纯 Go 标准库 Web 控制面（零第三方依赖，单 `linux/arm64` 静态二进制 + 内置 Mozilla Root CA）+ `sing-box` + `Xray` sidecar，零 Android `VpnService` 冲突。
@@ -268,7 +268,7 @@ npx wrangler deploy
 
 **Skip buying an x86 soft-router or flashing an OpenWrt router — plug a spare rooted Android phone into your PC with a single USB cable and turn it into a pocket OpenWrt-style transparent proxy router.**
 
-- **Plug in to route, unplug to restore**: No touching your home router and zero proxy clients installed on your PC or VMs. One USB cable takes over transparent routing, anti-pollution DNS, and rule-based split routing for your host PC and bridged VMs — with independent egress IPs per device.
+- **Coexists with Stock Android — Plug In to Route, Unplug to Restore**: Runs cleanly as a Magisk / KernelSU / APatch module **without wiping or replacing your Android OS** (your phone still works normally as an Android device, and removing the module reverts everything). No touching your home router and zero proxy clients installed on your PC or VMs — one USB cable handles transparent routing, anti-pollution DNS, and rule-based split routing with independent egress IPs per device.
 - **OpenWrt-like Web Admin + Power Features Built In**: Includes a bilingual (ZH/EN) pure-Go Web control panel that goes beyond a traditional router — **per-node/per-group `SOCKS5/HTTP` multi-port egress for antidetect browsers**, **multi-factor scored Smart Proxy Groups with zero-drop hot-failover**, **1-click in-panel online upgrades**, **zero-knowledge Cloudflare Workers cloud sync**, and **offline TWRP USB-streaming backups** (Samsung Galaxy S8 & any rooted Android 9–15 `arm64-v8a` device).
 
 > Tech stack: pure Go standard library control plane (zero third-party deps, single `linux/arm64` static binary with embedded Mozilla Root CA) + `sing-box` + `Xray` sidecar, with zero Android `VpnService` conflict.
