@@ -235,10 +235,10 @@ npx wrangler deploy
 
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-%E8%B5%9E%E5%8A%A9%E9%A1%B9%E7%9B%AE-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
 
-中国大陆用户可以使用微信或支付宝（点击下方按钮展开收款码）：
+中国大陆用户可以使用微信或支付宝：
 
 <details>
-<summary><a><img src="https://img.shields.io/badge/%E2%98%95_%E8%AF%B7%E6%88%91%E5%96%9D%E6%9D%AF%E5%92%96%E5%95%A1-%E5%BE%AE%E4%BF%A1%20%2F%20%E6%94%AF%E4%BB%98%E5%AE%9D-07C160?style=for-the-badge&logo=wechat&logoColor=white" alt="请我喝杯咖啡 · 微信 / 支付宝"></a></summary>
+<summary><kbd>☕ 请我喝杯咖啡 · 微信 / 支付宝（点击展开收款码）</kbd></summary>
 <br>
 <p>
   <img src="docs/donate-wechat.jpg" alt="微信赞赏码" height="260">
@@ -474,10 +474,10 @@ International supporters can use [GitHub Sponsors](https://github.com/sponsors/s
 
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-Support_this_project-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
 
-Supporters in mainland China can use WeChat or Alipay (click the button below to expand the QR codes):
+Supporters in mainland China can use WeChat or Alipay:
 
 <details>
-<summary><a><img src="https://img.shields.io/badge/%E2%98%95_Buy_me_a_coffee-WeChat%20%2F%20Alipay-07C160?style=for-the-badge&logo=wechat&logoColor=white" alt="Buy me a coffee · WeChat / Alipay"></a></summary>
+<summary><kbd>☕ Buy me a coffee · WeChat / Alipay (click to expand QR codes)</kbd></summary>
 <br>
 <p>
   <img src="docs/donate-wechat.jpg" alt="WeChat reward code" height="260">
