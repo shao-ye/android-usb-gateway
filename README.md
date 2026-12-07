@@ -18,11 +18,7 @@
 
 **不用买软路由、不用刷 OpenWrt 旁路由——把闲置的已 Root 安卓手机连上任意 Wi-Fi 或使用物理 SIM / eSIM 流量，即可直接变身随身 OpenWrt 级透明代理路由器；插 USB 线可接管电脑与虚拟机，不插线也能直接开 Wi-Fi 共享热点给其他设备提供服务，对所连上游网络完全 0 入侵。**
 
-```text
-                                                   ┌── USB 线 ─────────▶ 电脑 / 桥接虚拟机（0 代理软件）
-任意 Wi-Fi / 实体 SIM / eSIM ──▶ 闲置安卓手机 ────┼── Wi-Fi 共享热点 ──▶ 其他手机 / 平板 / 笔记本（免插线）
-    （对所连上游网络 0 入侵）    （全栈透明网关）  └── 本机独立通道 ────▶ 手机自身 App（0 VPN 冲突）
-```
+![闲置安卓机 · 一机多端便携软路由全景原理图](https://image.5202021.xyz/api/rfile/android-usb-gateway-cartoon-zh-v141.jpg)
 
 > [!TIP]
 > **不影响手机原有系统，完全无损共存**：本项目仅以 Magisk / KernelSU / APatch 模块形式在后台运行，**不需要刷掉或替换原有安卓系统**。安装后手机照常可作为正常安卓机使用（装 App、通话、娱乐均不受影响，且不占用 Android `VpnService`），不想用了直接卸载模块即可彻底还原。
@@ -286,11 +282,7 @@ npx wrangler deploy
 
 **Skip buying an x86 soft-router or flashing OpenWrt — connect a spare rooted Android phone to any Wi-Fi network or use its physical SIM / eSIM cellular data to turn it into a pocket OpenWrt-class transparent proxy router. Plug in USB for your PC & VMs, or run completely cable-free via Wi-Fi Hotspot for nearby phones, tablets & laptops — with zero intrusion on any upstream network.**
 
-```text
-                                                 ┌── USB Cable ──────▶ PC / Bridged VMs (zero proxy apps)
-Any Wi-Fi / SIM / eSIM ──▶ Spare Android Phone ──┼── Wi-Fi Hotspot ──▶ Phones / Tablets / Laptops (cable-free)
- (0 upstream intrusion)    (transparent engine)  └── Phone Local ────▶ Phone's Own Apps (zero VPN conflict)
-```
+![Spare Android Pocket Soft-Router for All Devices](https://image.5202021.xyz/api/rfile/android-usb-gateway-cartoon-en-v141.jpg)
 
 > [!TIP]
 > **Non-Destructive Coexistence with Stock Android**: This project runs as a lightweight Magisk / KernelSU / APatch module in the background — **it does NOT wipe, flash over, or replace your Android OS**. Your phone remains a fully normal Android device (apps, calls, and media keep working with zero `VpnService` conflict), and uninstalling the module cleanly reverts everything.
