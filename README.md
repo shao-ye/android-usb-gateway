@@ -1,4 +1,4 @@
-# Android USB Gateway · 闲置安卓机变身 USB 便携软路由（替代 OpenWrt 透明代理）
+# Android USB Gateway · 闲置安卓机变身便携软路由（USB + 热点 + 4G 双线透明代理）
 
 <div align="center">
 
@@ -16,17 +16,20 @@
 
 ## 中文
 
-**不用买软路由、不用刷 OpenWrt 旁路由——把闲置的已 Root 安卓手机用一根 USB 线插上电脑，直接替代一台 OpenWrt 透明代理路由器。**
+**不用买软路由、不用刷 OpenWrt 旁路由——把闲置的已 Root 安卓手机连上任意 Wi-Fi 或使用物理 SIM / eSIM 流量，即可直接变身随身 OpenWrt 级透明代理路由器；插 USB 线可接管电脑与虚拟机，不插线也能直接开 Wi-Fi 共享热点给其他设备提供服务，对所连上游网络完全 0 入侵。**
 
 ```text
-Wi-Fi / 流量 ──▶ 闲置安卓手机（透明代理直接跑在手机上，不动主路由、不买旁路由）──▶ USB 线 ──▶ 电脑 / 虚拟机（0 代理软件）
+                                                   ┌── USB 线 ─────────▶ 电脑 / 桥接虚拟机（0 代理软件）
+任意 Wi-Fi / 实体 SIM / eSIM ──▶ 闲置安卓手机 ────┼── Wi-Fi 共享热点 ──▶ 其他手机 / 平板 / 笔记本（免插线）
+    （对所连上游网络 0 入侵）    （全栈透明网关）  └── 本机独立通道 ────▶ 手机自身 App（0 VPN 冲突）
 ```
 
 > [!TIP]
 > **不影响手机原有系统，完全无损共存**：本项目仅以 Magisk / KernelSU / APatch 模块形式在后台运行，**不需要刷掉或替换原有安卓系统**。安装后手机照常可作为正常安卓机使用（装 App、通话、娱乐均不受影响，且不占用 Android `VpnService`），不想用了直接卸载模块即可彻底还原。
 
-- **插线即走透明代理，拔线即恢复**：不用改动家里主路由器，也不用往电脑或虚拟机里装任何代理客户端；一根 USB 线接管宿主机与多台桥接虚拟机的全部路由、防污染 DNS 与规则分流，每台机器可各自指定不同出口 IP。
-- **像进 OpenWrt 后台一样可视化管理，还多了进阶玩法**：内置纯 Go 中英双语 Web 控制台，在透明路由之外原生支持**单机多端口（SOCKS5/HTTP）供指纹浏览器多窗口分 IP**、**智能代理组多维评分无感热切换**、**面板一键在线热升级**、**Cloudflare 零知识加密云同步**与 **TWRP 离线整机备份**（兼容三星 S8 及 Android 9~15 通用）。
+- **对上游网络 0 入侵，任意 Wi-Fi / SIM / eSIM 随连随用**：手机连家里、公司、酒店或咖啡馆的任意 Wi-Fi，或直接使用物理 SIM / eSIM 蜂窝流量均可独立运行，**无需改动上游路由器、网关或 DHCP 配置**，对所连网络完全零侵入、零副作用。
+- **有线无线全场景，不插 USB 线也能独立服务**：插上 USB 线即接管宿主机与多台桥接虚拟机的全部路由、防污染 DNS 与规则分流（拔线即恢复）；**不插 USB 线时同样可开启 Wi-Fi 共享热点**（支持 RSDB 边连 5GHz Wi-Fi 边开 2.4GHz 热点），让周边手机、平板、笔记本零配置直连透明代理，每台接入设备均可各自指定不同出口 IP（含 SIM / eSIM 原生 4G 直连）。
+- **像进 OpenWrt 后台一样可视化管理，还多了进阶玩法**：内置纯 Go 中英双语 Web 控制台，在透明路由之外原生支持**热点折叠树与远程开关 / 踢出拉黑**、**SIM / eSIM 4G 双线原生直连与防偷跑硬锁**、**单机多端口（SOCKS5/HTTP）供指纹浏览器多窗口分 IP**、**智能代理组多维评分无感热切换**、**面板一键在线热升级**、**Cloudflare 零知识加密云同步**与 **TWRP 离线整机备份**（兼容三星 S8 及 Android 9~15 通用）。
 
 > 技术栈：纯 Go 标准库 Web 控制面（零第三方依赖，单 `linux/arm64` 静态二进制 + 内置 Mozilla Root CA）+ `sing-box` + `Xray` sidecar，零 Android `VpnService` 冲突。
 
@@ -280,17 +283,20 @@ npx wrangler deploy
 
 ## English
 
-**Skip buying an x86 soft-router or flashing an OpenWrt router — plug a spare rooted Android phone into your PC with a single USB cable and turn it into a pocket OpenWrt-style transparent proxy router.**
+**Skip buying an x86 soft-router or flashing OpenWrt — connect a spare rooted Android phone to any Wi-Fi network or use its physical SIM / eSIM cellular data to turn it into a pocket OpenWrt-class transparent proxy router. Plug in USB for your PC & VMs, or run completely cable-free via Wi-Fi Hotspot for nearby phones, tablets & laptops — with zero intrusion on any upstream network.**
 
 ```text
-Wi-Fi / Cellular ──▶ Spare Android Phone (transparent proxy runs ON the phone — no router changes) ──▶ USB Cable ──▶ PC / VMs (zero proxy apps)
+                                                 ┌── USB Cable ──────▶ PC / Bridged VMs (zero proxy apps)
+Any Wi-Fi / SIM / eSIM ──▶ Spare Android Phone ──┼── Wi-Fi Hotspot ──▶ Phones / Tablets / Laptops (cable-free)
+ (0 upstream intrusion)    (transparent engine)  └── Phone Local ────▶ Phone's Own Apps (zero VPN conflict)
 ```
 
 > [!TIP]
 > **Non-Destructive Coexistence with Stock Android**: This project runs as a lightweight Magisk / KernelSU / APatch module in the background — **it does NOT wipe, flash over, or replace your Android OS**. Your phone remains a fully normal Android device (apps, calls, and media keep working with zero `VpnService` conflict), and uninstalling the module cleanly reverts everything.
 
-- **Plug In to Route, Unplug to Restore**: No touching your home router and zero proxy clients installed on your PC or VMs — one USB cable handles transparent routing, anti-pollution DNS, and rule-based split routing with independent egress IPs per device.
-- **OpenWrt-like Web Admin + Power Features Built In**: Includes a bilingual (ZH/EN) pure-Go Web control panel that goes beyond a traditional router — **per-node/per-group `SOCKS5/HTTP` multi-port egress for antidetect browsers**, **multi-factor scored Smart Proxy Groups with zero-drop hot-failover**, **1-click in-panel online upgrades**, **zero-knowledge Cloudflare Workers cloud sync**, and **offline TWRP USB-streaming backups** (Samsung Galaxy S8 & any rooted Android 9–15 `arm64-v8a` device).
+- **Zero Intrusion on Upstream Networks (Any Wi-Fi / SIM / eSIM)**: Connect the phone to any home, office, hotel, or cafe Wi-Fi — or run directly over physical SIM / eSIM cellular data — with **zero changes to upstream routers, gateways, or DHCP**, leaving every host network completely untouched.
+- **Works Both Wired & Cable-Free**: Plug in a USB cable to transparently route your PC and multiple bridged VMs with anti-pollution DNS and split routing (unplug to restore); **or run completely without a USB cable via Wi-Fi Hotspot** (supports RSDB concurrent 5 GHz upstream Wi-Fi + 2.4 GHz hotspot) so phones, tablets, and laptops connect with zero proxy apps and independent per-device egress IPs (including native SIM / eSIM 4G direct).
+- **OpenWrt-like Web Admin + Power Features Built In**: Includes a bilingual (ZH/EN) pure-Go Web control panel that goes beyond a traditional router — **hotspot client tree with remote toggle & MAC kick/block**, **SIM / eSIM 4G Dual-WAN direct egress with anti-leak Wi-Fi lock**, **per-node/per-group `SOCKS5/HTTP` multi-port egress for antidetect browsers**, **multi-factor scored Smart Proxy Groups with zero-drop hot-failover**, **1-click in-panel online upgrades**, **zero-knowledge Cloudflare Workers cloud sync**, and **offline TWRP USB-streaming backups** (Samsung Galaxy S8 & any rooted Android 9–15 `arm64-v8a` device).
 
 > Tech stack: pure Go standard library control plane (zero third-party deps, single `linux/arm64` static binary with embedded Mozilla Root CA) + `sing-box` + `Xray` sidecar, with zero Android `VpnService` conflict.
 
