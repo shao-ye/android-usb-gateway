@@ -1,4 +1,4 @@
-# Android USB Gateway · 安卓 USB RNDIS 透明代理网关
+# Android USB Gateway · 闲置安卓机变身 USB 便携软路由（替代 OpenWrt 透明代理）
 
 <div align="center">
 
@@ -12,9 +12,12 @@
 
 </div>
 
-将闲置的已 Root 安卓手机（Samsung Galaxy S8 及 Android 9~15 通用）改造为**即插即用的 USB RNDIS 透明代理网关 + 多端口出口服务器**，零电脑端代理客户端、零 Android `VpnService` 冲突，内置纯 Go 零依赖 Web 控制台、零知识端到端加密云同步（Cloudflare Workers + KV）、面板内一键在线热升级与 TWRP 离线流式整机备份脚本。
+**不用买软路由、不用刷 OpenWrt 旁路由——把闲置的已 Root 安卓手机用一根 USB 线插上电脑，直接替代一台 OpenWrt 透明代理路由器。**
 
-> 纯 Go 标准库实现 Web 控制台（零第三方依赖），静态编译为单个 `linux/arm64` 二进制文件，内置 Mozilla Root CA（兼容 Android 9 严格 TLS 1.2+）。
+- **插线即上网、即透明代理，拔线即恢复**：不用改动家里主路由器，也不用往电脑或虚拟机里装任何代理客户端；手机通过 USB 网卡直接接管电脑及多台桥接虚拟机的全部路由、防污染 DNS 与规则分流，且每台机器可各自指定不同出口 IP。
+- **像进 OpenWrt 后台一样可视化管理，还多了进阶玩法**：内置纯 Go 中英双语 Web 控制台，在透明路由之外原生支持**单机多端口（SOCKS5/HTTP）供指纹浏览器多窗口分 IP**、**智能代理组多维评分无感热切换**、**面板一键在线热升级**、**Cloudflare 零知识加密云同步**与 **TWRP 离线整机备份**（兼容三星 S8 及 Android 9~15 通用）。
+
+> 技术栈：纯 Go 标准库 Web 控制面（零第三方依赖，单 `linux/arm64` 静态二进制 + 内置 Mozilla Root CA）+ `sing-box` + `Xray` sidecar，零 Android `VpnService` 冲突。
 
 ![Web 控制台界面截图](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel.png)
 
@@ -255,9 +258,12 @@ npx wrangler deploy
 
 ## English
 
-Turn a spare rooted Android phone (Samsung Galaxy S8 or any rooted **Android 9–15** `arm64-v8a` device) into a **plug-and-play USB RNDIS/NCM transparent proxy gateway & multi-port egress server** — no desktop proxy client needed and zero Android `VpnService` conflicts, complete with a pure-Go Web control panel, zero-knowledge E2EE cloud sync (Cloudflare Workers + KV), in-panel 1-click hot upgrades, and offline TWRP USB-streaming full-backup scripts.
+**Skip buying an x86 soft-router or flashing an OpenWrt router — plug a spare rooted Android phone into your PC with a single USB cable and turn it into a pocket OpenWrt-style transparent proxy router.**
 
-> Built with pure Go standard library (zero third-party dependencies), statically compiled into a single `linux/arm64` binary with an embedded Mozilla Root CA bundle for strict TLS 1.2+ compatibility on older Android versions.
+- **Plug in to route, unplug to restore**: No touching your home router and zero proxy clients installed on your PC or VMs. One USB cable takes over transparent routing, anti-pollution DNS, and rule-based split routing for your host PC and bridged VMs — with independent egress IPs per device.
+- **OpenWrt-like Web Admin + Power Features Built In**: Includes a bilingual (ZH/EN) pure-Go Web control panel that goes beyond a traditional router — **per-node/per-group `SOCKS5/HTTP` multi-port egress for antidetect browsers**, **multi-factor scored Smart Proxy Groups with zero-drop hot-failover**, **1-click in-panel online upgrades**, **zero-knowledge Cloudflare Workers cloud sync**, and **offline TWRP USB-streaming backups** (Samsung Galaxy S8 & any rooted Android 9–15 `arm64-v8a` device).
+
+> Tech stack: pure Go standard library control plane (zero third-party deps, single `linux/arm64` static binary with embedded Mozilla Root CA) + `sing-box` + `Xray` sidecar, with zero Android `VpnService` conflict.
 
 ![Web Control Panel Overview](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel-en.png)
 
