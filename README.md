@@ -239,8 +239,8 @@ npx wrangler deploy
 
 [![请我喝杯咖啡](https://img.shields.io/badge/%E2%98%95_%E8%AF%B7%E6%88%91%E5%96%9D%E6%9D%AF%E5%92%96%E5%95%A1-%E5%BE%AE%E4%BF%A1%20%2F%20%E6%94%AF%E4%BB%98%E5%AE%9D-07C160?style=for-the-badge&logo=wechat&logoColor=white)](#-%E8%B5%9E%E5%8A%A9%E6%94%AF%E6%8C%81)
 
-<details open>
-<summary>📱 微信赞赏码 / 支付宝收款码（点击可收起）</summary>
+<details>
+<summary>📱 点击展开微信赞赏码 / 支付宝收款码</summary>
 <br>
 <p>
   <img src="docs/donate-wechat.jpg" alt="微信赞赏码" height="260">
@@ -480,8 +480,8 @@ Supporters in mainland China can use WeChat or Alipay:
 
 [![Buy me a coffee](https://img.shields.io/badge/%E2%98%95_Buy_me_a_coffee-WeChat%20%2F%20Alipay-07C160?style=for-the-badge&logo=wechat&logoColor=white)](#-%EF%B8%8F-donate)
 
-<details open>
-<summary>📱 WeChat reward code / Alipay QR code (click to collapse)</summary>
+<details>
+<summary>📱 Click to expand WeChat reward code / Alipay QR code</summary>
 <br>
 <p>
   <img src="docs/donate-wechat.jpg" alt="WeChat reward code" height="260">
