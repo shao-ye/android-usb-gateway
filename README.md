@@ -30,7 +30,7 @@ Wi-Fi / 流量 ──▶ 闲置安卓手机（透明代理直接跑在手机上�
 
 > 技术栈：纯 Go 标准库 Web 控制面（零第三方依赖，单 `linux/arm64` 静态二进制 + 内置 Mozilla Root CA）+ `sing-box` + `Xray` sidecar，零 Android `VpnService` 冲突。
 
-![Web 控制台界面截图](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel.png)
+![Web 控制台界面截图](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel-v141.png)
 
 ### 一图看懂核心玩法
 
@@ -294,7 +294,7 @@ Wi-Fi / Cellular ──▶ Spare Android Phone (transparent proxy runs ON the ph
 
 > Tech stack: pure Go standard library control plane (zero third-party deps, single `linux/arm64` static binary with embedded Mozilla Root CA) + `sing-box` + `Xray` sidecar, with zero Android `VpnService` conflict.
 
-![Web Control Panel Overview](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel-en.png)
+![Web Control Panel Overview](https://image.5202021.xyz/api/rfile/android-usb-gateway-panel-en-v141.png)
 
 ### At a Glance: 4 Concurrent Workflows
 
