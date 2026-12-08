@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,16 +35,40 @@ type ProbeSample struct {
 }
 
 type MemberMetrics struct {
-	Tag           string  `json:"tag"`
-	Score         float64 `json:"score"`
-	SuccessRate   float64 `json:"success_rate"`
-	AvgLatencyMs  int64   `json:"avg_latency_ms"`
-	JitterMs      int64   `json:"jitter_ms"`
-	ConsecFails   int     `json:"consec_fails"`
-	LastLatencyMs int64   `json:"last_latency_ms"`
-	LastOK        bool    `json:"last_ok"`
-	LastError     string  `json:"last_error,omitempty"`
-	SampleCount   int     `json:"sample_count"`
+	Tag            string  `json:"tag"`
+	Score          float64 `json:"score"`
+	SuccessRate    float64 `json:"success_rate"`
+	AvgLatencyMs   int64   `json:"avg_latency_ms"`
+	JitterMs       int64   `json:"jitter_ms"`
+	ConsecFails    int     `json:"consec_fails"`
+	LastLatencyMs  int64   `json:"last_latency_ms"`
+	LastOK         bool    `json:"last_ok"`
+	LastError      string  `json:"last_error,omitempty"`
+	SampleCount    int     `json:"sample_count"`
+	CountryCode    string  `json:"country_code,omitempty"`
+	Country        string  `json:"country,omitempty"`
+	City           string  `json:"city,omitempty"`
+	ExitIP         string  `json:"exit_ip,omitempty"`
+	Org            string  `json:"org,omitempty"`
+	RegionMismatch bool    `json:"region_mismatch,omitempty"`
+}
+
+func applyMemberGeo(mm *MemberMetrics, lockedRegion string, testResults map[string]config.TestResult) {
+	if mm == nil || len(testResults) == 0 {
+		return
+	}
+	tr, ok := testResults[mm.Tag]
+	if !ok {
+		return
+	}
+	mm.ExitIP = tr.ExitIP
+	mm.CountryCode = strings.ToUpper(strings.TrimSpace(tr.CountryCode))
+	mm.Country = tr.Country
+	mm.City = tr.City
+	mm.Org = tr.Org
+	if lockedRegion != "" && mm.CountryCode != "" && !strings.EqualFold(mm.CountryCode, lockedRegion) {
+		mm.RegionMismatch = true
+	}
 }
 
 type SwitchEvent struct {
@@ -268,7 +293,9 @@ func (e *Engine) Snapshot(ctx context.Context) []GroupStatus {
 		rt := e.groups[g.Tag]
 		metrics := make([]MemberMetrics, 0, len(g.Members))
 		for _, m := range g.Members {
-			metrics = append(metrics, computeMetrics(m, e.samples[m], g.Strategy, g.FailThreshold))
+			mm := computeMetrics(m, e.samples[m], g.Strategy, g.FailThreshold)
+			applyMemberGeo(&mm, g.LockedRegion, ms.TestResults)
+			metrics = append(metrics, mm)
 		}
 		st := GroupStatus{
 			ProxyGroupSpec:   g,
@@ -341,6 +368,8 @@ func (e *Engine) evaluateSingleGroup(ctx context.Context, g config.ProxyGroupSpe
 		}
 	}
 
+	ms := e.Mgr.LoadMeta()
+
 	e.mu.Lock()
 	rt := e.groups[g.Tag]
 	if rt == nil {
@@ -353,8 +382,9 @@ func (e *Engine) evaluateSingleGroup(ctx context.Context, g config.ProxyGroupSpe
 	hasBest := false
 	for _, m := range g.Members {
 		mm := computeMetrics(m, e.samples[m], g.Strategy, g.FailThreshold)
+		applyMemberGeo(&mm, g.LockedRegion, ms.TestResults)
 		metricsByTag[m] = mm
-		if mm.Score > 0 && (!hasBest || mm.Score > best.Score) {
+		if !mm.RegionMismatch && mm.Score > 0 && (!hasBest || mm.Score > best.Score) {
 			best = mm
 			hasBest = true
 		}
@@ -373,6 +403,11 @@ func (e *Engine) evaluateSingleGroup(ctx context.Context, g config.ProxyGroupSpe
 	if !curInGroup {
 		needSwitch = true
 		reason = "当前节点已移除，切换至最优节点"
+	} else if curMetrics.RegionMismatch {
+		if best.Tag != liveNow {
+			needSwitch = true
+			reason = fmt.Sprintf("地区锁保护 (%s 归属 %s ≠ %s，立即切换至 %s)", liveNow, curMetrics.CountryCode, g.LockedRegion, best.Tag)
+		}
 	} else if curMetrics.ConsecFails >= g.FailThreshold || (curMetrics.SampleCount >= g.FailThreshold && curMetrics.Score == 0) {
 		if best.Tag != liveNow {
 			needSwitch = true

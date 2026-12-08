@@ -659,16 +659,35 @@ function fallbackCopy(text) {
   document.body.removeChild(ta);
 }
 
+function countryFlag(cc) {
+  const s = (cc || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(s)) return '';
+  return String.fromCodePoint(0x1F1E6 + s.charCodeAt(0) - 65, 0x1F1E6 + s.charCodeAt(1) - 65);
+}
+
 function renderProbeHtml(res) {
   if (!res || (!res.ok && !res.error && !res.tested_at)) {
     return `<span class="hint">${escapeHtml(t('nodes.untested'))}</span>`;
   }
   const tsLine = res.tested_at ? t('nodes.probe_time', { ts: res.tested_at }) : '';
-  const tsMeta = res.tested_at ? `<span class="sub-meta">${escapeHtml(res.tested_at)}</span>` : '';
   if (res.ok) {
-    const txt = `${res.latency_ms} ms · ${res.exit_ip}`;
-    return `<span class="badge ok ellipsis ellipsis-probe" title="${escapeHtml(txt + tsLine)}">${escapeHtml(txt)}</span>${tsMeta}`;
+    const cc = (res.country_code || '').trim().toUpperCase();
+    const flag = countryFlag(cc);
+    const mainTxt = cc
+      ? `${flag ? flag + ' ' : ''}${cc} · ${res.latency_ms} ms`
+      : `${res.latency_ms} ms · ${res.exit_ip}`;
+    const tipParts = [`${res.latency_ms} ms`];
+    if (res.exit_ip) tipParts.push(res.exit_ip);
+    if (cc) tipParts.push([res.country || cc, res.city].filter(Boolean).join(' / '));
+    if (res.org) tipParts.push(res.org);
+    const fullTip = tipParts.join(' · ') + tsLine;
+    const subTxt = cc
+      ? [res.exit_ip, res.city].filter(Boolean).join(' · ')
+      : (res.tested_at || '');
+    const subMeta = subTxt ? `<span class="sub-meta ellipsis ellipsis-probe" title="${escapeHtml(fullTip)}">${escapeHtml(subTxt)}</span>` : '';
+    return `<span class="badge ok ellipsis ellipsis-probe" title="${escapeHtml(fullTip)}">${escapeHtml(mainTxt)}</span>${subMeta}`;
   }
+  const tsMeta = res.tested_at ? `<span class="sub-meta">${escapeHtml(res.tested_at)}</span>` : '';
   const errTxt = t('nodes.probe_fail', { err: res.error || t('nodes.probe_fail_default') });
   return `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(errTxt + tsLine)}">${escapeHtml(errTxt)}</span>${tsMeta}`;
 }
@@ -721,7 +740,14 @@ function renderSubscriptions() {
     const fmtLabel = fmtMap[s.format] || s.format || t('sub.fmt_auto');
     const opts = [];
     opts.push(s.proxy_tag ? t('sub.via_proxy', { tag: s.proxy_tag }) : t('sub.via_direct'));
-    if (s.group_tag) opts.push(`→ ${s.group_tag}`);
+    if (s.group_tag) {
+      if (s.group_mode === 'region') {
+        const mgCnt = (s.managed_groups || []).length;
+        opts.push(`→ ${s.group_tag}-* (${t('sub.gmode_region_short')}${mgCnt > 0 ? ' · ' + mgCnt : ''})`);
+      } else {
+        opts.push(`→ ${s.group_tag}`);
+      }
+    }
     if (s.detour) opts.push(`⛓ ${s.detour}`);
     const filterBits = [];
     if (s.include_filter) filterBits.push(`+${s.include_filter}`);
@@ -763,7 +789,7 @@ function openSubModal(idx) {
   const isEdit = idx !== null && idx !== undefined && state.subscriptions[idx];
   const s = isEdit ? state.subscriptions[idx] : {
     id: '', name: '', url: '', proxy_tag: '', tag_prefix: '', include_filter: '', exclude_filter: '',
-    detour: '', auto_port: false, group_tag: '', auto_update_min: 0, enabled: true
+    detour: '', auto_port: false, group_tag: '', group_mode: 'region', auto_update_min: 0, enabled: true
   };
   editingSubId = s.id || '';
   document.getElementById('subModalTitle').textContent = isEdit ? t('sub.modal_edit') : t('sub.modal_new');
@@ -773,6 +799,8 @@ function openSubModal(idx) {
   document.getElementById('subAutoUpdateSelect').value = String(s.auto_update_min || 0);
   document.getElementById('subPrefixInput').value = s.tag_prefix || '';
   document.getElementById('subGroupInput').value = s.group_tag || '';
+  const gmEl = document.getElementById('subGroupModeSelect');
+  if (gmEl) gmEl.value = s.group_mode === 'region' ? 'region' : 'single';
   document.getElementById('subIncludeInput').value = s.include_filter || '';
   document.getElementById('subExcludeInput').value = s.exclude_filter || '';
   document.getElementById('subDetourSelect').innerHTML = detourOptions('', s.detour || '');
@@ -794,6 +822,7 @@ async function submitSubModal() {
       detour: document.getElementById('subDetourSelect').value || '',
       auto_port: document.getElementById('subAutoPortChk').checked,
       group_tag: document.getElementById('subGroupInput').value.trim(),
+      group_mode: (document.getElementById('subGroupModeSelect') || {}).value || 'single',
       auto_update_min: parseInt(document.getElementById('subAutoUpdateSelect').value || '0', 10) || 0,
       enabled: true
     };
@@ -816,7 +845,8 @@ async function submitSubModal() {
       return r;
     });
     if (res.sync) {
-      toast(t('sub.sync_ok', { name: subscription.name, n: res.sync.node_count, add: res.sync.added, upd: res.sync.updated, rem: res.sync.removed }));
+      const hint = (subscription.group_mode === 'region' && res.sync.needs_probe && res.sync.needs_probe.length) ? t('sub.sync_reconcile_hint') : '';
+      toast(t('sub.sync_ok', { name: subscription.name, n: res.sync.node_count, add: res.sync.added, upd: res.sync.updated, rem: res.sync.removed }) + hint);
     } else {
       toast(t('sub.save_ok', { name: subscription.name }));
     }
@@ -838,7 +868,8 @@ async function updateSubscription(id, name) {
       return r;
     });
     const s = res.sync || {};
-    toast(t('sub.sync_ok', { name, n: s.node_count || 0, add: s.added || 0, upd: s.updated || 0, rem: s.removed || 0 }));
+    const hint = (s.subscription && s.subscription.group_mode === 'region' && s.needs_probe && s.needs_probe.length) ? t('sub.sync_reconcile_hint') : '';
+    toast(t('sub.sync_ok', { name, n: s.node_count || 0, add: s.added || 0, upd: s.updated || 0, rem: s.removed || 0 }) + hint);
   } catch (e) {
     toast(e.message, true);
     refreshAll();
@@ -1009,7 +1040,9 @@ function renderNodes() {
     const boundPorts = items.reduce((acc, it) => acc + ((state.ports[it.o.tag] || 0) > 0 ? 1 : 0), 0);
     const metaBits = [fmtMap[s.format] || s.format || t('sub.fmt_auto')];
     if (boundPorts > 0) metaBits.push(t('nodes.sub_ports_bound', { n: boundPorts }));
-    if (s.group_tag) metaBits.push(`→ ${s.group_tag}`);
+    if (s.group_tag) {
+      metaBits.push(s.group_mode === 'region' ? `→ ${s.group_tag}-* (${t('sub.gmode_region_short')})` : `→ ${s.group_tag}`);
+    }
     if (s.detour) metaBits.push(`⛓ ${s.detour}`);
     let testedCnt = 0, okCnt = 0, minMs = Infinity;
     for (const it of items) {
@@ -1171,10 +1204,25 @@ async function testSubNodes(subId, name) {
   await Promise.all(Array.from({ length: concurrency }, worker));
   st.running = false;
   syncUI();
+  let recUpd = 0, recEv = 0;
+  if (st.done > 0) {
+    try {
+      const rec = await api('/api/subscriptions/reconcile-regions', { method: 'POST' });
+      recUpd = rec.updated_groups || 0;
+      recEv = rec.evicted || 0;
+      if (recUpd > 0 || recEv > 0) {
+        await refreshAll();
+      }
+    } catch (_) {}
+  }
   if (st.cancelled) {
     toast(t('nodes.sub_test_stopped', { name, done: st.done, total: st.total, ok: st.ok }));
   } else if (st.ok > 0 && st.minMs < Infinity) {
-    toast(t('nodes.sub_test_done', { name, ok: st.ok, total: st.total, min: st.minMs }));
+    if (recUpd > 0 || recEv > 0) {
+      toast(t('nodes.sub_test_done_reconciled', { name, ok: st.ok, total: st.total, min: st.minMs, upd: recUpd, ev: recEv }));
+    } else {
+      toast(t('nodes.sub_test_done', { name, ok: st.ok, total: st.total, min: st.minMs }));
+    }
   } else {
     toast(t('nodes.sub_test_done_none', { name, total: st.total }), true);
   }
@@ -1585,6 +1633,10 @@ function renderGroups() {
     const healthBadge = sampledCnt > 0
       ? `<span class="badge ${healthyCnt > 0 ? 'ok' : 'err'}">${escapeHtml(t('grp.healthy_cnt', { ok: healthyCnt, n: memberCnt }))}</span>`
       : '';
+    const lockedCC = (g.locked_region || '').trim().toUpperCase();
+    const lockBadge = lockedCC
+      ? `<span class="badge info">🔒 ${escapeHtml(countryFlag(lockedCC) ? countryFlag(lockedCC) + ' ' : '')}${escapeHtml(t('grp.locked_badge', { cc: lockedCC }))}</span>`
+      : '';
     const rows = metrics.map(m => {
       const isCur = m.tag === cur;
       let statusHtml = `<span class="badge">${escapeHtml(t('grp.st_pending'))}</span>`;
@@ -1597,13 +1649,28 @@ function renderGroups() {
           statusHtml = `<span class="badge ok">${escapeHtml(t('grp.st_ok'))}</span>`;
         }
       }
+      const mCC = (m.country_code || '').trim().toUpperCase();
+      const mFlag = countryFlag(mCC);
+      const geoTip = [m.exit_ip, m.country || mCC, m.city, m.org].filter(Boolean).join(' · ');
+      let geoBadge = '';
+      if (mCC) {
+        if (m.region_mismatch && lockedCC) {
+          geoBadge = ` <span class="badge err" title="${escapeHtml(geoTip)}">${escapeHtml(mFlag ? mFlag + ' ' : '')}${escapeHtml(t('grp.region_mismatch', { cc: mCC, locked: lockedCC }))}</span>`;
+        } else {
+          const locLabel = [mCC, m.city].filter(Boolean).join(' · ');
+          geoBadge = ` <span class="badge info" title="${escapeHtml(geoTip)}">${escapeHtml(mFlag ? mFlag + ' ' : '')}${escapeHtml(locLabel)}</span>`;
+        }
+      }
+      const geoSub = (m.exit_ip || m.org)
+        ? `<span class="sub-meta ellipsis ellipsis-addr" title="${escapeHtml(geoTip)}">${escapeHtml([m.exit_ip, m.org].filter(Boolean).join(' · '))}</span>`
+        : '';
       const succPct = m.sample_count > 0 ? Math.round((m.success_rate || 0) * 100) + '%' : '-';
       const latStr = m.sample_count > 0 && m.avg_latency_ms > 0 ? `${m.avg_latency_ms} ms (±${m.jitter_ms || 0})` : '-';
       const lastStr = m.sample_count > 0 ? (m.last_ok ? `${m.last_latency_ms} ms` : t('grp.timeout')) : '-';
       const scoreCls = m.score >= 80 ? 'ok' : (m.score > 0 ? 'warn' : 'err');
       return `
         <tr>
-          <td><b>${escapeHtml(m.tag)}</b> ${isCur ? `<span class="badge ok">${escapeHtml(t('grp.active_badge'))}</span>` : ''}</td>
+          <td><b>${escapeHtml(m.tag)}</b> ${isCur ? `<span class="badge ok">${escapeHtml(t('grp.active_badge'))}</span>` : ''}${geoBadge}${geoSub}</td>
           <td>${m.sample_count > 0 ? `<span class="badge ${scoreCls}">${m.score.toFixed(1)}</span>` : '-'}</td>
           <td>${succPct} <small class="hint">${escapeHtml(t('grp.samples', { n: m.sample_count }))}</small></td>
           <td><code>${latStr}</code></td>
@@ -1626,6 +1693,7 @@ function renderGroups() {
           <div>
             <b style="font-size:15px">${escapeHtml(g.tag)}</b>
             <button type="button" class="hs-toggle" onclick="event.stopPropagation();toggleGroupCard('${escapeHtml(g.tag)}')">${arrow} ${escapeHtml(t('grp.members_cnt', { n: memberCnt }))}</button>
+            ${lockBadge}
             ${healthBadge}
             <span class="badge">${escapeHtml(stLabel)}</span>
             ${enBadge}
@@ -1633,6 +1701,7 @@ function renderGroups() {
             <span class="sub-meta">${escapeHtml(t('grp.meta_line', { intv: g.interval_sec || 60, fail: g.fail_threshold || 2, cool: g.cooldown_sec || 300, margin: g.switch_margin_pct || 25, eval: evalMeta, sw: '' }))}${swMeta}</span>
           </div>
           <div class="actions" onclick="event.stopPropagation()">
+            <button id="grp-geo-btn-${gi}" class="btn secondary sm" onclick="probeGroupGeo(${gi})">${escapeHtml(t('grp.probe_geo_btn'))}</button>
             <button class="btn sm" onclick="evaluateGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('grp.eval_one'))}</button>
             <button class="btn secondary sm" onclick="openGroupModal(${gi})">${escapeHtml(t('common.edit'))}</button>
             <button class="btn danger sm" onclick="deleteGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('common.delete'))}</button>
@@ -1666,6 +1735,8 @@ function openGroupModal(idx) {
   document.getElementById('groupModalTitle').textContent = g ? t('grp.modal_edit', { tag: g.tag }) : t('grp.modal_new');
   document.getElementById('grpTagInput').value = g ? g.tag : t('grp.default_name');
   document.getElementById('grpStrategySelect').value = g ? (g.strategy || 'stable') : 'stable';
+  const regEl = document.getElementById('grpLockedRegionInput');
+  if (regEl) regEl.value = g ? (g.locked_region || '') : '';
   document.getElementById('grpIntervalInput').value = g ? (g.interval_sec || 60) : 60;
   document.getElementById('grpFailInput').value = g ? (g.fail_threshold || 2) : 2;
   document.getElementById('grpCooldownInput').value = g ? (g.cooldown_sec !== undefined ? g.cooldown_sec : 300) : 300;
@@ -1678,12 +1749,17 @@ function openGroupModal(idx) {
   }
   const box = document.getElementById('grpMembersBox');
   const candidates = state.outbounds.filter(o => o.type !== 'selector' && o.type !== 'urltest' && o.type !== 'block');
-  box.innerHTML = candidates.map(o => `
-    <label class="member-chk">
-      <input type="checkbox" class="grp-mem-chk" value="${escapeHtml(o.tag)}" ${selected[o.tag] ? 'checked' : ''} />
-      <span>${escapeHtml(o.tag)} <small class="hint">(${escapeHtml(o.type)})</small></span>
-    </label>
-  `).join('');
+  box.innerHTML = candidates.map(o => {
+    const tr = state.testResults[o.tag];
+    const cc = tr && tr.ok && tr.country_code ? tr.country_code.toUpperCase() : '';
+    const geoTag = cc ? ` <span class="badge info">${escapeHtml(countryFlag(cc) ? countryFlag(cc) + ' ' : '')}${escapeHtml(cc)}</span>` : '';
+    return `
+      <label class="member-chk">
+        <input type="checkbox" class="grp-mem-chk" value="${escapeHtml(o.tag)}" ${selected[o.tag] ? 'checked' : ''} />
+        <span>${escapeHtml(o.tag)}${geoTag} <small class="hint">(${escapeHtml(o.type)})</small></span>
+      </label>
+    `;
+  }).join('');
   document.getElementById('groupModal').classList.remove('hidden');
   syncAllInputTitles();
 }
@@ -1692,6 +1768,7 @@ async function submitGroupModal() {
   try {
     const tag = document.getElementById('grpTagInput').value.trim();
     const strategy = document.getElementById('grpStrategySelect').value;
+    const locked_region = ((document.getElementById('grpLockedRegionInput') || {}).value || '').trim().toUpperCase();
     const interval_sec = parseInt(document.getElementById('grpIntervalInput').value, 10) || 60;
     const fail_threshold = parseInt(document.getElementById('grpFailInput').value, 10) || 2;
     const cooldown_sec = parseInt(document.getElementById('grpCooldownInput').value, 10);
@@ -1715,6 +1792,7 @@ async function submitGroupModal() {
           fail_threshold,
           cooldown_sec: isNaN(cooldown_sec) ? 300 : cooldown_sec,
           switch_margin_pct,
+          locked_region,
           enabled
         })
       });
@@ -1742,6 +1820,49 @@ async function selectGroupMember(tag, member) {
     toast(t('grp.sw_ok', { tag, member }));
     loadGroups();
   } catch (e) { toast(e.message, true); }
+}
+
+async function probeGroupGeo(gi) {
+  const g = state.groups && state.groups[gi];
+  if (!g || !(g.members || []).length) return;
+  const members = g.members.filter(m => m && m !== 'direct');
+  if (!members.length) return;
+  const btn = document.getElementById('grp-geo-btn-' + gi);
+  if (btn && btn.disabled) return;
+  let done = 0, ok = 0;
+  const setBtn = () => {
+    const b = document.getElementById('grp-geo-btn-' + gi);
+    if (!b) return;
+    b.disabled = true;
+    b.textContent = t('grp.probe_geo_prog', { done, total: members.length });
+  };
+  setBtn();
+  let cursor = 0;
+  const concurrency = Math.min(3, members.length);
+  const worker = async () => {
+    while (cursor < members.length) {
+      const tag = members[cursor++];
+      try {
+        const res = await fetch('/api/nodes/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tag })
+        }).then(r => r.json());
+        state.testResults[tag] = res;
+        if (res && res.ok) ok++;
+      } catch (_) {}
+      done++;
+      setBtn();
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  let ev = 0;
+  try {
+    const rec = await api('/api/subscriptions/reconcile-regions', { method: 'POST' });
+    ev = rec.evicted || 0;
+  } catch (_) {}
+  await refreshAll();
+  toast(t('grp.probe_geo_done', { tag: g.tag, ok, total: members.length, ev }));
 }
 
 async function evaluateGroup(tag) {

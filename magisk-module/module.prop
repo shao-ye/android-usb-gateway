@@ -1,6 +1,6 @@
 id=s8_gateway
 name=Android USB RNDIS Transparent Gateway
-version=v1.5.1
-versionCode=151
+version=v1.6.0
+versionCode=160
 author=shao-ye
 description=Turn a rooted Android phone (e.g. Samsung Galaxy S8) into a plug-and-play USB RNDIS transparent proxy gateway with sing-box + Xray dual-core Web panel and zero-knowledge E2EE cloud sync.

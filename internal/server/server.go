@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"s8-panel/internal/balancer"
@@ -36,6 +37,9 @@ type Server struct {
 	LeasePath  string
 	ArpPath    string
 	AllowAnyIP bool
+
+	subProbeMu sync.Mutex
+	subProbing map[string]bool
 }
 
 func (s *Server) Handler() http.Handler {
@@ -56,6 +60,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/subscriptions/save", s.handleSaveSubscription)
 	mux.HandleFunc("/api/subscriptions/update", s.handleUpdateSubscription)
 	mux.HandleFunc("/api/subscriptions/delete", s.handleDeleteSubscription)
+	mux.HandleFunc("/api/subscriptions/reconcile-regions", s.handleReconcileRegions)
 	mux.HandleFunc("/api/groups", s.handleGetGroups)
 	mux.HandleFunc("/api/groups/save", s.handleSaveGroup)
 	mux.HandleFunc("/api/groups/delete", s.handleDeleteGroup)
@@ -540,6 +545,11 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := s.Mgr.TestOutbound(req.Tag)
+	if res.OK && res.CountryCode != "" && s.Mgr.HasLockedRegionMismatch(res.Tag, res.CountryCode) {
+		if upd, ev, err := s.Mgr.ReconcileRegionGroups(); err == nil && ev > 0 {
+			log.Printf("[geo-lock] node %s probed as %s -> evicted %d mismatched membership(s) across %d group(s)", res.Tag, res.CountryCode, ev, upd)
+		}
+	}
 	writeJSON(w, 200, res)
 }
 

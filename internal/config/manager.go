@@ -81,6 +81,7 @@ type ProxyGroupSpec struct {
 	CooldownSec     int      `json:"cooldown_sec,omitempty"`
 	SwitchMarginPct int      `json:"switch_margin_pct,omitempty"`
 	Current         string   `json:"current,omitempty"`
+	LockedRegion    string   `json:"locked_region,omitempty"`
 	Enabled         *bool    `json:"enabled,omitempty"`
 }
 
@@ -104,6 +105,7 @@ func (g ProxyGroupSpec) Normalized() ProxyGroupSpec {
 	if g.SwitchMarginPct <= 0 {
 		g.SwitchMarginPct = 25
 	}
+	g.LockedRegion = strings.ToUpper(strings.TrimSpace(g.LockedRegion))
 	if g.Enabled == nil {
 		g.Enabled = boolPtr(true)
 	}
@@ -3081,12 +3083,16 @@ func (m *Manager) reloadSingBoxUnlocked() error {
 }
 
 type TestResult struct {
-	Tag       string `json:"tag"`
-	OK        bool   `json:"ok"`
-	LatencyMs int64  `json:"latency_ms"`
-	ExitIP    string `json:"exit_ip,omitempty"`
-	Error     string `json:"error,omitempty"`
-	TestedAt  string `json:"tested_at,omitempty"`
+	Tag         string `json:"tag"`
+	OK          bool   `json:"ok"`
+	LatencyMs   int64  `json:"latency_ms"`
+	ExitIP      string `json:"exit_ip,omitempty"`
+	CountryCode string `json:"country_code,omitempty"`
+	Country     string `json:"country,omitempty"`
+	City        string `json:"city,omitempty"`
+	Org         string `json:"org,omitempty"`
+	Error       string `json:"error,omitempty"`
+	TestedAt    string `json:"tested_at,omitempty"`
 }
 
 func (m *Manager) SaveTestResult(res TestResult) {
@@ -3241,24 +3247,43 @@ func (m *Manager) TestOutbound(tag string) (res TestResult) {
 			},
 		},
 	}
-	probeURLs := []string{"http://api.ipify.org", "http://api64.ipify.org"}
+	probeURLs := []string{
+		"http://ip-api.com/json/?fields=status,query,countryCode,country,city,isp",
+		"http://ipinfo.io/json",
+		"http://api.ipify.org",
+		"http://api64.ipify.org",
+	}
 	if tag == "direct" {
-		probeURLs = []string{"http://ip.3322.net", "http://myip.ipip.net", "http://api.ipify.org"}
+		probeURLs = []string{
+			"http://ip-api.com/json/?lang=zh-CN&fields=status,query,countryCode,country,city,isp",
+			"http://ip.3322.net",
+			"http://myip.ipip.net",
+			"http://api.ipify.org",
+		}
 	}
 	var resp *http.Response
 	var body []byte
 	for _, u := range probeURLs {
-		resp, err = client.Get(u)
+		req, reqErr := http.NewRequest(http.MethodGet, u, nil)
+		if reqErr != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "curl/8.5.0")
+		resp, err = client.Do(req)
 		if err != nil {
 			continue
 		}
-		body, _ = io.ReadAll(io.LimitReader(resp.Body, 256))
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		if resp.StatusCode == 200 {
-			if ipStr := extractProbeIP(string(body)); ipStr != "" {
+			if parsed, ok := parseGeoProbeBody(body); ok {
 				res.LatencyMs = time.Since(start).Milliseconds()
 				res.OK = true
-				res.ExitIP = ipStr
+				res.ExitIP = parsed.ExitIP
+				res.CountryCode = parsed.CountryCode
+				res.Country = parsed.Country
+				res.City = parsed.City
+				res.Org = parsed.Org
 				return res
 			}
 		}
@@ -3272,6 +3297,69 @@ func (m *Manager) TestOutbound(tag string) (res TestResult) {
 		res.Error = "探测失败"
 	}
 	return res
+}
+
+type geoProbeInfo struct {
+	ExitIP      string
+	CountryCode string
+	Country     string
+	City        string
+	Org         string
+}
+
+func parseGeoProbeBody(raw []byte) (geoProbeInfo, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return geoProbeInfo{}, false
+	}
+	if strings.HasPrefix(s, "{") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(s), &m); err == nil {
+			if st, ok := m["status"].(string); ok && strings.EqualFold(st, "fail") {
+				return geoProbeInfo{}, false
+			}
+			ip := ""
+			for _, k := range []string{"query", "ip"} {
+				if v, _ := m[k].(string); net.ParseIP(strings.TrimSpace(v)) != nil {
+					ip = strings.TrimSpace(v)
+					break
+				}
+			}
+			if ip != "" {
+				cc := ""
+				for _, k := range []string{"countryCode", "country_code"} {
+					if v, _ := m[k].(string); len(strings.TrimSpace(v)) == 2 {
+						cc = strings.ToUpper(strings.TrimSpace(v))
+						break
+					}
+				}
+				country, _ := m["country"].(string)
+				country = strings.TrimSpace(country)
+				if cc == "" && len(country) == 2 {
+					cc = strings.ToUpper(country)
+				}
+				city, _ := m["city"].(string)
+				org := ""
+				for _, k := range []string{"isp", "org", "organization"} {
+					if v, _ := m[k].(string); strings.TrimSpace(v) != "" {
+						org = strings.TrimSpace(v)
+						break
+					}
+				}
+				return geoProbeInfo{
+					ExitIP:      ip,
+					CountryCode: cc,
+					Country:     country,
+					City:        strings.TrimSpace(city),
+					Org:         org,
+				}, true
+			}
+		}
+	}
+	if ipStr := extractProbeIP(s); ipStr != "" {
+		return geoProbeInfo{ExitIP: ipStr}, true
+	}
+	return geoProbeInfo{}, false
 }
 
 var ipv4TokenRe = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)

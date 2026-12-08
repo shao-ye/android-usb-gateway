@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,7 +31,9 @@ type SubscriptionSpec struct {
 	ExcludeFilter string                 `json:"exclude_filter,omitempty"`  // comma/pipe separated keywords to drop
 	Detour        string                 `json:"detour,omitempty"`          // optional chained relay for imported nodes
 	AutoPort      bool                   `json:"auto_port,omitempty"`       // auto allocate 20001+ mixed ports
-	GroupTag      string                 `json:"group_tag,omitempty"`       // optional Smart Proxy Group synced with subscription members
+	GroupTag      string                 `json:"group_tag,omitempty"`       // optional Smart Proxy Group (or prefix in "region" mode)
+	GroupMode     string                 `json:"group_mode,omitempty"`      // "" / "single" = one group; "region" = split into <GroupTag>-<CC> with LockedRegion
+	ManagedGroups []string               `json:"managed_groups,omitempty"`  // auto-managed region group tags owned by this subscription
 	AutoUpdateMin int                    `json:"auto_update_min,omitempty"` // 0 = manual only
 	Enabled       bool                   `json:"enabled"`
 	Format        string                 `json:"format,omitempty"`
@@ -49,7 +52,10 @@ type SubscriptionSyncResult struct {
 	Added        int              `json:"added"`
 	Updated      int              `json:"updated"`
 	Removed      int              `json:"removed"`
+	Invalidated  int              `json:"invalidated,omitempty"`
+	Evicted      int              `json:"evicted,omitempty"`
 	NodeCount    int              `json:"node_count"`
+	NeedsProbe   []string         `json:"needs_probe,omitempty"`
 	Warnings     []string         `json:"warnings,omitempty"`
 }
 
@@ -76,6 +82,10 @@ func (m *Manager) SaveSubscription(spec SubscriptionSpec) (SubscriptionSpec, err
 	spec.ExcludeFilter = strings.TrimSpace(spec.ExcludeFilter)
 	spec.Detour = strings.TrimSpace(spec.Detour)
 	spec.GroupTag = strings.TrimSpace(spec.GroupTag)
+	spec.GroupMode = strings.ToLower(strings.TrimSpace(spec.GroupMode))
+	if spec.GroupMode != "region" && spec.GroupMode != "single" {
+		spec.GroupMode = ""
+	}
 	if spec.Name == "" {
 		return spec, fmt.Errorf("订阅名称不能为空")
 	}
@@ -113,6 +123,7 @@ func (m *Manager) SaveSubscription(spec SubscriptionSpec) (SubscriptionSpec, err
 		spec.LastUpdated = prev.LastUpdated
 		spec.LastError = prev.LastError
 		spec.Userinfo = prev.Userinfo
+		spec.ManagedGroups = prev.ManagedGroups
 		ms.Subscriptions[found] = spec
 	} else {
 		spec.ID = newSubID()
@@ -332,11 +343,19 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 
 	existing := extractOutboundList(cfg)
 	// Build map of tags owned by manual nodes or other subscriptions (never overwritten!)
+	// and snapshot endpoint signatures of previously owned nodes so server changes invalidate stale GeoIP cache.
 	externalTags := map[string]bool{}
+	prevObSig := map[string]string{}
 	var keptObs []map[string]any
 	for _, ob := range existing {
 		t, _ := ob["tag"].(string)
 		if prevOwned[t] {
+			var xs *XrayNodeSpec
+			if x, ok := ms.XrayNodes[t]; ok {
+				xc := x
+				xs = &xc
+			}
+			prevObSig[t] = outboundEndpointSig(ob, xs)
 			continue
 		}
 		if t != "" {
@@ -406,15 +425,32 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 		} else {
 			res.Added++
 		}
+		var newXraySpec *XrayNodeSpec
 		if n.XrayOutbound != nil {
-			ms.XrayNodes[tag] = XrayNodeSpec{
+			specCopy := XrayNodeSpec{
 				Protocol: n.Protocol,
 				Server:   n.Server,
 				Port:     n.ServerPort,
 				Outbound: n.XrayOutbound,
 			}
+			ms.XrayNodes[tag] = specCopy
+			newXraySpec = &specCopy
 		} else {
 			delete(ms.XrayNodes, tag)
+		}
+		// If the node's endpoint (type/server/port) changed during sync, invalidate stale GeoIP cache
+		// so a relocated server is never trusted with yesterday's country.
+		newSig := outboundEndpointSig(ob, newXraySpec)
+		if prevOwned[tag] {
+			if prevSig, ok := prevObSig[tag]; ok && prevSig != newSig {
+				if _, hadRes := ms.TestResults[tag]; hadRes {
+					delete(ms.TestResults, tag)
+					res.Invalidated++
+				}
+			}
+		}
+		if tr, ok := ms.TestResults[tag]; !ok || !tr.OK || len(strings.TrimSpace(tr.CountryCode)) != 2 {
+			res.NeedsProbe = append(res.NeedsProbe, tag)
 		}
 		if p := prevPorts[tag]; p > 0 && usedPorts[p] == "" {
 			ms.Ports[tag] = p
@@ -441,8 +477,8 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 	allObs := append(keptObs, newObs...)
 	cleanDanglingOutboundRefs(cfg, &ms, allObs, removedMap)
 
-	// Optionally sync a managed Smart Proxy Group with this subscription's nodes
-	if sub.GroupTag != "" && len(newTags) > 0 {
+	// Optionally sync a managed Smart Proxy Group (single mode); region mode is reconciled below.
+	if sub.GroupTag != "" && sub.GroupMode != "region" && len(newTags) > 0 {
 		grpIdx := -1
 		for i, g := range ms.Groups {
 			if g.Tag == sub.GroupTag {
@@ -457,12 +493,12 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 			}
 		} else {
 			ms.Groups = append(ms.Groups, ProxyGroupSpec{
-				Tag:               sub.GroupTag,
-				Members:           append([]string(nil), newTags...),
-				Current:           newTags[0],
-				Strategy:          "stable",
-				IntervalSec:       60,
-				FailThreshold:     2,
+				Tag:             sub.GroupTag,
+				Members:         append([]string(nil), newTags...),
+				Current:         newTags[0],
+				Strategy:        "stable",
+				IntervalSec:     60,
+				FailThreshold:   2,
 				CooldownSec:     300,
 				SwitchMarginPct: 25,
 				Enabled:         boolPtr(true),
@@ -481,6 +517,11 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 	ms.Subscriptions[subIdx] = sub
 	cfg["outbounds"] = allObs
 
+	// Reconcile region-split subscription groups AND evict any drifted members from locked-region groups.
+	_, evicted, _ := reconcileRegionGroupsUnlocked(cfg, &ms)
+	res.Evicted = evicted
+	sub = ms.Subscriptions[subIdx]
+
 	if err := m.applyConfigWithSyncUnlocked(cfg, ms); err != nil {
 		// Record failure message on metadata so user can inspect why sync failed
 		msFail := m.loadMetaUnlocked()
@@ -496,6 +537,416 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 	res.Subscription = sub
 	res.NodeCount = len(newTags)
 	return res, nil
+}
+
+func outboundEndpointSig(ob map[string]any, xraySpec *XrayNodeSpec) string {
+	if xraySpec != nil {
+		return fmt.Sprintf("xray|%s|%s|%d", strings.ToLower(strings.TrimSpace(xraySpec.Protocol)), strings.ToLower(strings.TrimSpace(xraySpec.Server)), xraySpec.Port)
+	}
+	if ob == nil {
+		return ""
+	}
+	tp, _ := ob["type"].(string)
+	srv, _ := ob["server"].(string)
+	var port int
+	switch v := ob["server_port"].(type) {
+	case float64:
+		port = int(v)
+	case int:
+		port = v
+	}
+	return fmt.Sprintf("%s|%s|%d", strings.ToLower(strings.TrimSpace(tp)), strings.ToLower(strings.TrimSpace(srv)), port)
+}
+
+var flagToCountryCode = map[string]string{
+	"🇺🇸": "US", "🇯🇵": "JP", "🇸🇬": "SG", "🇭🇰": "HK", "🇹🇼": "TW",
+	"🇩🇪": "DE", "🇬🇧": "GB", "🇰🇷": "KR", "🇨🇦": "CA", "🇦🇺": "AU",
+	"🇳🇱": "NL", "🇫🇷": "FR", "🇮🇳": "IN", "🇧🇷": "BR", "🇷🇺": "RU",
+	"🇹🇷": "TR", "🇲🇾": "MY", "🇹🇭": "TH", "🇻🇳": "VN", "🇵🇭": "PH",
+	"🇮🇩": "ID", "🇮🇹": "IT", "🇪🇸": "ES", "🇨🇭": "CH", "🇸🇪": "SE",
+	"🇮🇪": "IE", "🇫🇮": "FI", "🇳🇴": "NO", "🇵🇱": "PL", "🇦🇷": "AR",
+	"🇲🇽": "MX", "🇿🇦": "ZA", "🇦🇪": "AE",
+}
+
+var regionKeywordPairs = []struct {
+	kw string
+	cc string
+}{
+	{"美国", "US"}, {"洛杉矶", "US"}, {"硅谷", "US"}, {"圣何塞", "US"}, {"西雅图", "US"},
+	{"纽约", "US"}, {"芝加哥", "US"}, {"达拉斯", "US"}, {"亚特兰大", "US"}, {"迈阿密", "US"},
+	{"united states", "US"}, {"america", "US"}, {"los angeles", "US"}, {"san jose", "US"},
+	{"silicon valley", "US"}, {"seattle", "US"}, {"new york", "US"}, {"dallas", "US"},
+	{"chicago", "US"}, {"miami", "US"}, {"ashburn", "US"}, {"oklahoma", "US"},
+	{"日本", "JP"}, {"东京", "JP"}, {"大阪", "JP"}, {"japan", "JP"}, {"tokyo", "JP"}, {"osaka", "JP"},
+	{"新加坡", "SG"}, {"狮城", "SG"}, {"singapore", "SG"},
+	{"香港", "HK"}, {"hong kong", "HK"}, {"hongkong", "HK"},
+	{"台湾", "TW"}, {"台北", "TW"}, {"taiwan", "TW"}, {"taipei", "TW"},
+	{"德国", "DE"}, {"法兰克福", "DE"}, {"germany", "DE"}, {"frankfurt", "DE"},
+	{"英国", "GB"}, {"伦敦", "GB"}, {"united kingdom", "GB"}, {"london", "GB"}, {"britain", "GB"},
+	{"韩国", "KR"}, {"首尔", "KR"}, {"korea", "KR"}, {"seoul", "KR"},
+	{"加拿大", "CA"}, {"多伦多", "CA"}, {"温哥华", "CA"}, {"canada", "CA"}, {"toronto", "CA"}, {"vancouver", "CA"},
+	{"澳大利亚", "AU"}, {"澳洲", "AU"}, {"悉尼", "AU"}, {"australia", "AU"}, {"sydney", "AU"}, {"melbourne", "AU"},
+	{"荷兰", "NL"}, {"阿姆斯特丹", "NL"}, {"netherlands", "NL"}, {"amsterdam", "NL"},
+	{"法国", "FR"}, {"巴黎", "FR"}, {"france", "FR"}, {"paris", "FR"},
+	{"印度", "IN"}, {"孟买", "IN"}, {"india", "IN"}, {"mumbai", "IN"},
+	{"土耳其", "TR"}, {"turkey", "TR"}, {"istanbul", "TR"},
+	{"俄罗斯", "RU"}, {"莫斯科", "RU"}, {"russia", "RU"}, {"moscow", "RU"},
+	{"马来西亚", "MY"}, {"malaysia", "MY"},
+	{"瑞士", "CH"}, {"苏黎世", "CH"}, {"switzerland", "CH"}, {"zurich", "CH"},
+	{"泰国", "TH"}, {"曼谷", "TH"}, {"thailand", "TH"}, {"bangkok", "TH"},
+	{"越南", "VN"}, {"vietnam", "VN"},
+	{"菲律宾", "PH"}, {"philippines", "PH"},
+	{"印尼", "ID"}, {"印度尼西亚", "ID"}, {"indonesia", "ID"},
+	{"意大利", "IT"}, {"米兰", "IT"}, {"italy", "IT"}, {"milan", "IT"},
+	{"西班牙", "ES"}, {"马德里", "ES"}, {"spain", "ES"}, {"madrid", "ES"},
+	{"巴西", "BR"}, {"圣保罗", "BR"}, {"brazil", "BR"},
+	{"瑞典", "SE"}, {"sweden", "SE"},
+	{"爱尔兰", "IE"}, {"ireland", "IE"},
+	{"波兰", "PL"}, {"poland", "PL"},
+	{"阿联酋", "AE"}, {"迪拜", "AE"}, {"dubai", "AE"},
+}
+
+var regionTokenMap = map[string]string{
+	"US": "US", "USA": "US",
+	"JP": "JP", "JPN": "JP",
+	"SG": "SG", "SGP": "SG",
+	"HK": "HK", "HKG": "HK",
+	"TW": "TW", "TWN": "TW",
+	"DE": "DE", "DEU": "DE",
+	"GB": "GB", "UK": "GB", "GBR": "GB",
+	"KR": "KR", "KOR": "KR",
+	"CA": "CA", "CAN": "CA",
+	"AU": "AU", "AUS": "AU",
+	"NL": "NL", "NLD": "NL",
+	"FR": "FR", "FRA": "FR",
+	"IND": "IN",
+	"TR": "TR", "TUR": "TR",
+	"RU": "RU", "RUS": "RU",
+	"MY": "MY", "MYS": "MY",
+	"CH": "CH", "CHE": "CH",
+	"SE": "SE", "SWE": "SE",
+	"IE": "IE", "IRL": "IE",
+	"BR": "BR", "BRA": "BR",
+	"PL": "PL", "POL": "PL",
+	"FI": "FI", "NO": "NO", "MX": "MX", "AR": "AR",
+	"TH": "TH", "VN": "VN", "PH": "PH", "ID": "ID", "ZA": "ZA", "AE": "AE",
+}
+
+// InferNodeRegion determines a node's ISO-2 country code.
+// Priority 1: verified GeoIP TestResult.CountryCode (verified=true).
+// Priority 2: conservative flag/keyword/token match on tag name (verified=false).
+// Anonymous tags like "Fast-B1-1" return ("", false) so they are never mixed into a country group before probing.
+func InferNodeRegion(tag string, tr *TestResult) (string, bool) {
+	if tr != nil && tr.OK {
+		cc := strings.ToUpper(strings.TrimSpace(tr.CountryCode))
+		if len(cc) == 2 && cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' {
+			return cc, true
+		}
+	}
+	for flag, cc := range flagToCountryCode {
+		if strings.Contains(tag, flag) {
+			return cc, false
+		}
+	}
+	lower := strings.ToLower(tag)
+	for _, p := range regionKeywordPairs {
+		if strings.Contains(lower, p.kw) {
+			return p.cc, false
+		}
+	}
+	tokens := strings.FieldsFunc(strings.ToUpper(tag), func(r rune) bool {
+		return !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'))
+	})
+	for _, tok := range tokens {
+		if cc, ok := regionTokenMap[tok]; ok {
+			return cc, false
+		}
+	}
+	return "", false
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isGroupReferenced(cfg map[string]any, ms *MetaStore, groupTag string) bool {
+	if ms.Ports[groupTag] > 0 {
+		return true
+	}
+	if routeMap, ok := cfg["route"].(map[string]any); ok {
+		if f, _ := routeMap["final"].(string); f == groupTag {
+			return true
+		}
+		for _, rm := range extractMapSlice(routeMap["rules"]) {
+			if ob, _ := rm["outbound"].(string); ob == groupTag {
+				return true
+			}
+		}
+	}
+	for _, r := range ms.Rules {
+		if r.Outbound == groupTag {
+			return true
+		}
+	}
+	for _, b := range ms.MACBindings {
+		if b.Outbound == groupTag {
+			return true
+		}
+	}
+	for _, ob := range extractOutboundList(cfg) {
+		if d, _ := ob["detour"].(string); strings.TrimSpace(d) == groupTag {
+			return true
+		}
+	}
+	return false
+}
+
+func removeSelectorOutbound(cfg map[string]any, tag string) {
+	obs := extractOutboundList(cfg)
+	var kept []map[string]any
+	for _, ob := range obs {
+		t, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if t == tag && tp == "selector" {
+			continue
+		}
+		kept = append(kept, ob)
+	}
+	cfg["outbounds"] = kept
+}
+
+// reconcileRegionGroupsUnlocked updates region-split subscription groups (<GroupTag>-<CC>)
+// and evicts any node whose verified GeoIP CountryCode contradicts a group's LockedRegion.
+func reconcileRegionGroupsUnlocked(cfg map[string]any, ms *MetaStore) (updatedGroups int, evicted int, changed bool) {
+	obs := extractOutboundList(cfg)
+	validNode := map[string]bool{}
+	nonGroupTag := map[string]bool{}
+	for _, ob := range obs {
+		t, _ := ob["tag"].(string)
+		tp, _ := ob["type"].(string)
+		if t == "" {
+			continue
+		}
+		if tp != "selector" && tp != "urltest" && tp != "block" {
+			validNode[t] = true
+			nonGroupTag[t] = true
+		}
+	}
+	countedGroup := map[string]bool{}
+	markGroup := func(tag string) {
+		if !countedGroup[tag] {
+			countedGroup[tag] = true
+			updatedGroups++
+		}
+		changed = true
+	}
+
+	// 1. Reconcile subscriptions configured with GroupMode == "region"
+	for si := range ms.Subscriptions {
+		sub := &ms.Subscriptions[si]
+		prefix := strings.TrimSpace(sub.GroupTag)
+		if sub.GroupMode != "region" || prefix == "" {
+			continue
+		}
+		buckets := map[string][]string{}
+		for _, tag := range sub.NodeTags {
+			if !validNode[tag] {
+				continue
+			}
+			var trPtr *TestResult
+			if tr, ok := ms.TestResults[tag]; ok {
+				tc := tr
+				trPtr = &tc
+			}
+			cc, _ := InferNodeRegion(tag, trPtr)
+			if cc == "" {
+				continue
+			}
+			buckets[cc] = append(buckets[cc], tag)
+		}
+		ccs := make([]string, 0, len(buckets))
+		for cc := range buckets {
+			ccs = append(ccs, cc)
+		}
+		sort.Strings(ccs)
+
+		desiredSet := map[string]bool{}
+		var nextManaged []string
+		for _, cc := range ccs {
+			gTag := fmt.Sprintf("%s-%s", prefix, cc)
+			if nonGroupTag[gTag] {
+				continue
+			}
+			members := buckets[cc]
+			desiredSet[gTag] = true
+			nextManaged = append(nextManaged, gTag)
+
+			memSet := map[string]bool{}
+			for _, m := range members {
+				memSet[m] = true
+			}
+			grpIdx := -1
+			for gi, g := range ms.Groups {
+				if g.Tag == gTag {
+					grpIdx = gi
+					break
+				}
+			}
+			if grpIdx >= 0 {
+				g := &ms.Groups[grpIdx]
+				gChanged := !stringSlicesEqual(g.Members, members) || !strings.EqualFold(g.LockedRegion, cc)
+				if !memSet[g.Current] {
+					g.Current = members[0]
+					gChanged = true
+				}
+				if gChanged {
+					g.Members = append([]string(nil), members...)
+					g.LockedRegion = cc
+					markGroup(gTag)
+				}
+			} else {
+				ms.Groups = append(ms.Groups, ProxyGroupSpec{
+					Tag:             gTag,
+					Members:         append([]string(nil), members...),
+					Current:         members[0],
+					Strategy:        "stable",
+					IntervalSec:     60,
+					FailThreshold:   2,
+					CooldownSec:     300,
+					SwitchMarginPct: 25,
+					LockedRegion:    cc,
+					Enabled:         boolPtr(true),
+				})
+				markGroup(gTag)
+			}
+		}
+
+		// Clean up previously managed region groups that now have 0 matching nodes
+		for _, oldTag := range sub.ManagedGroups {
+			if desiredSet[oldTag] {
+				continue
+			}
+			grpIdx := -1
+			for gi, g := range ms.Groups {
+				if g.Tag == oldTag {
+					grpIdx = gi
+					break
+				}
+			}
+			if grpIdx < 0 {
+				continue
+			}
+			if !isGroupReferenced(cfg, ms, oldTag) {
+				ms.Groups = append(ms.Groups[:grpIdx], ms.Groups[grpIdx+1:]...)
+				removeSelectorOutbound(cfg, oldTag)
+				markGroup(oldTag)
+			} else {
+				// Keep referenced group alive (syncProxyGroups falls back to "direct") but clear stale members
+				nextManaged = append(nextManaged, oldTag)
+				if len(ms.Groups[grpIdx].Members) > 0 && !(len(ms.Groups[grpIdx].Members) == 1 && ms.Groups[grpIdx].Members[0] == "direct") {
+					ms.Groups[grpIdx].Members = nil
+					ms.Groups[grpIdx].Current = "direct"
+					markGroup(oldTag)
+				}
+			}
+		}
+		sort.Strings(nextManaged)
+		if !stringSlicesEqual(sub.ManagedGroups, nextManaged) {
+			sub.ManagedGroups = nextManaged
+			changed = true
+		}
+	}
+
+	// 2. Universal LockedRegion drift eviction (covers both auto-region groups and manual locked groups!)
+	for gi := range ms.Groups {
+		g := &ms.Groups[gi]
+		locked := strings.ToUpper(strings.TrimSpace(g.LockedRegion))
+		if locked == "" {
+			continue
+		}
+		var kept []string
+		gEvicted := false
+		for _, mem := range g.Members {
+			if tr, ok := ms.TestResults[mem]; ok && tr.OK {
+				cc := strings.ToUpper(strings.TrimSpace(tr.CountryCode))
+				if len(cc) == 2 && cc != locked {
+					evicted++
+					gEvicted = true
+					continue
+				}
+			}
+			kept = append(kept, mem)
+		}
+		if gEvicted {
+			g.Members = kept
+			curOK := false
+			for _, m := range kept {
+				if m == g.Current {
+					curOK = true
+					break
+				}
+			}
+			if !curOK {
+				if len(kept) > 0 {
+					g.Current = kept[0]
+				} else {
+					g.Current = "direct"
+				}
+			}
+			markGroup(g.Tag)
+		}
+	}
+	return updatedGroups, evicted, changed
+}
+
+// ReconcileRegionGroups recalculates region-split subscription groups and evicts any nodes
+// whose verified exit CountryCode violates a group's LockedRegion, reloading sing-box only if changes occurred.
+func (m *Manager) ReconcileRegionGroups() (updatedGroups int, evicted int, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return 0, 0, err
+	}
+	ms := m.loadMetaUnlocked()
+	updatedGroups, evicted, changed := reconcileRegionGroupsUnlocked(cfg, &ms)
+	if !changed {
+		return 0, 0, nil
+	}
+	if err := m.applyConfigWithSyncUnlocked(cfg, ms); err != nil {
+		return 0, 0, err
+	}
+	return updatedGroups, evicted, nil
+}
+
+// HasLockedRegionMismatch reports whether tag is currently a member of any LockedRegion group
+// whose locked country differs from countryCode.
+func (m *Manager) HasLockedRegionMismatch(tag, countryCode string) bool {
+	cc := strings.ToUpper(strings.TrimSpace(countryCode))
+	if tag == "" || len(cc) != 2 {
+		return false
+	}
+	ms := m.LoadMeta()
+	for _, g := range ms.Groups {
+		locked := strings.ToUpper(strings.TrimSpace(g.LockedRegion))
+		if locked == "" || locked == cc {
+			continue
+		}
+		for _, mem := range g.Members {
+			if mem == tag {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RecordSubscriptionError persists the latest fetch/parse error on a subscription without modifying nodes.

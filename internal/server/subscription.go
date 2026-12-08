@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"s8-panel/internal/config"
@@ -56,6 +57,8 @@ func (s *Server) handleSaveSubscription(w http.ResponseWriter, r *http.Request) 
 		}
 		resp["sync"] = syncRes
 		resp["subscription"] = syncRes.Subscription
+	} else if saved.GroupMode == "region" {
+		_, _, _ = s.Mgr.ReconcileRegionGroups()
 	}
 	writeJSON(w, 200, resp)
 }
@@ -131,6 +134,23 @@ func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+func (s *Server) handleReconcileRegions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	updatedGroups, evicted, err := s.Mgr.ReconcileRegionGroups()
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":             true,
+		"updated_groups": updatedGroups,
+		"evicted":        evicted,
+	})
+}
+
 func (s *Server) updateSubscriptionByID(id string) (config.SubscriptionSyncResult, error) {
 	var empty config.SubscriptionSyncResult
 	subs := s.Mgr.ListSubscriptions()
@@ -160,7 +180,97 @@ func (s *Server) updateSubscriptionByID(id string) (config.SubscriptionSyncResul
 		s.Mgr.RecordSubscriptionError(target.ID, msg)
 		return empty, fmt.Errorf("%s", msg)
 	}
-	return s.Mgr.SyncSubscriptionNodes(target.ID, nodes, fmtName, usage, warns)
+	res, err := s.Mgr.SyncSubscriptionNodes(target.ID, nodes, fmtName, usage, warns)
+	if err != nil {
+		return res, err
+	}
+	s.scheduleSubscriptionGeoProbe(res.Subscription, res)
+	return res, nil
+}
+
+// scheduleSubscriptionGeoProbe runs a deduplicated, low-concurrency (3 workers) background GeoIP sweep
+// for newly added/changed subscription nodes in region mode OR subscription nodes pinned inside
+// LockedRegion groups, then runs one single ReconcileRegionGroups() pass to split/evict cleanly.
+func (s *Server) scheduleSubscriptionGeoProbe(sub config.SubscriptionSpec, syncRes config.SubscriptionSyncResult) {
+	if s.Mgr == nil || s.Mgr.SingBoxBin == "" {
+		return
+	}
+	toProbeSet := map[string]bool{}
+	var toProbe []string
+	addTag := func(tag string) {
+		if tag != "" && !toProbeSet[tag] {
+			toProbeSet[tag] = true
+			toProbe = append(toProbe, tag)
+		}
+	}
+	if sub.GroupMode == "region" {
+		for _, tag := range syncRes.NeedsProbe {
+			addTag(tag)
+		}
+	}
+	// Also re-verify any node owned by this subscription that belongs to ANY LockedRegion group
+	// so backend exit-IP country changes behind the same domain are caught and evicted automatically.
+	subOwned := map[string]bool{}
+	for _, t := range sub.NodeTags {
+		subOwned[t] = true
+	}
+	ms := s.Mgr.LoadMeta()
+	for _, g := range ms.Groups {
+		if strings.TrimSpace(g.LockedRegion) == "" {
+			continue
+		}
+		for _, mem := range g.Members {
+			if subOwned[mem] {
+				addTag(mem)
+			}
+		}
+	}
+	if len(toProbe) == 0 {
+		return
+	}
+
+	s.subProbeMu.Lock()
+	if s.subProbing == nil {
+		s.subProbing = map[string]bool{}
+	}
+	if s.subProbing[sub.ID] {
+		s.subProbeMu.Unlock()
+		return
+	}
+	s.subProbing[sub.ID] = true
+	s.subProbeMu.Unlock()
+
+	go func(subID, subName string, tags []string) {
+		defer func() {
+			s.subProbeMu.Lock()
+			delete(s.subProbing, subID)
+			s.subProbeMu.Unlock()
+		}()
+		log.Printf("[sub-geo] background GeoIP probe started for %s (%d nodes)", subName, len(tags))
+		const workers = 3
+		ch := make(chan string, len(tags))
+		for _, t := range tags {
+			ch <- t
+		}
+		close(ch)
+		var wg sync.WaitGroup
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for t := range ch {
+					_ = s.Mgr.TestOutbound(t)
+				}
+			}()
+		}
+		wg.Wait()
+		upd, ev, err := s.Mgr.ReconcileRegionGroups()
+		if err != nil {
+			log.Printf("[sub-geo] reconcile after %s failed: %v", subName, err)
+		} else {
+			log.Printf("[sub-geo] background GeoIP probe finished for %s: updated_groups=%d evicted=%d", subName, upd, ev)
+		}
+	}(sub.ID, sub.Name, toProbe)
 }
 
 // StartSubscriptionAutoUpdater periodically checks enabled subscriptions with AutoUpdateMin > 0.

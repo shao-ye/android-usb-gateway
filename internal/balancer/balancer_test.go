@@ -205,3 +205,90 @@ func TestNoFlappingOnCrossBorderLatencyAndCooldownEnforced(t *testing.T) {
 		t.Fatalf("expected cooldown to block rapid reverse switch, got active=%s switches=%d", active, switchCount)
 	}
 }
+
+func TestLockedRegionBlocksMismatchAndTriggersImmediateDriftFailover(t *testing.T) {
+	m := setupTestGroupManager(t)
+	if err := m.SaveGroup(config.ProxyGroupSpec{
+		Tag:             "代理组A",
+		Members:         []string{"Node-1", "Node-2", "Node-3"},
+		Strategy:        "stable",
+		IntervalSec:     60,
+		FailThreshold:   2,
+		CooldownSec:     300,
+		SwitchMarginPct: 25,
+		LockedRegion:    "us",
+		Current:         "Node-1",
+	}, "代理组A"); err != nil {
+		t.Fatal(err)
+	}
+	// Node-1 is US, Node-2 is SG (super fast 40ms!), Node-3 is US (300ms)
+	m.SaveTestResult(config.TestResult{Tag: "Node-1", OK: true, CountryCode: "US", City: "Los Angeles", ExitIP: "1.1.1.1"})
+	m.SaveTestResult(config.TestResult{Tag: "Node-2", OK: true, CountryCode: "SG", City: "Singapore", ExitIP: "2.2.2.2"})
+	m.SaveTestResult(config.TestResult{Tag: "Node-3", OK: true, CountryCode: "US", City: "San Jose", ExitIP: "3.3.3.3"})
+
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	active := "Node-1"
+	nodeLat := map[string]int64{"Node-1": 600, "Node-2": 40, "Node-3": 300}
+	nodeFail := map[string]bool{}
+	switchCount := 0
+
+	eng := NewEngine(m, "")
+	eng.NowFn = func() time.Time { return now }
+	eng.QueryNowFn = func(ctx context.Context, groupTag string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return active, nil
+	}
+	eng.SwitchFn = func(ctx context.Context, groupTag, memberTag string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		active = memberTag
+		switchCount++
+		return nil
+	}
+	eng.ProbeFn = func(ctx context.Context, tag string) (int64, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if nodeFail[tag] {
+			return 0, fmt.Errorf("timeout")
+		}
+		return nodeLat[tag], nil
+	}
+
+	// 1. Even if Node-1 fails twice and Node-2 (SG) is super fast (40ms), MUST fail over to Node-3 (US), never Node-2 (SG)
+	mu.Lock()
+	nodeFail["Node-1"] = true
+	mu.Unlock()
+	eng.EvaluateDue(context.Background(), true)
+	eng.EvaluateDue(context.Background(), true)
+	if active != "Node-3" || switchCount != 1 {
+		t.Fatalf("expected failover to US Node-3 (skipping fast SG Node-2), got active=%s switches=%d", active, switchCount)
+	}
+
+	// 2. Now Node-1 recovers (US), while active Node-3's exit IP drifts to JP!
+	// Even inside the 300s cooldown, MUST immediately switch away from drifted Node-3 to US Node-1!
+	mu.Lock()
+	nodeFail["Node-1"] = false
+	mu.Unlock()
+	m.SaveTestResult(config.TestResult{Tag: "Node-3", OK: true, CountryCode: "JP", City: "Tokyo", ExitIP: "3.3.3.9"})
+	now = now.Add(30 * time.Second) // still inside 300s cooldown
+	eng.EvaluateDue(context.Background(), true)
+	if active != "Node-1" || switchCount != 2 {
+		t.Fatalf("expected immediate drift failover from JP Node-3 to US Node-1 inside cooldown, got active=%s switches=%d", active, switchCount)
+	}
+
+	snap := eng.Snapshot(context.Background())
+	if len(snap) != 1 || snap[0].LockedRegion != "US" {
+		t.Fatalf("expected LockedRegion=US in snapshot, got %#v", snap)
+	}
+	var sawMismatch bool
+	for _, mm := range snap[0].MembersMetrics {
+		if mm.Tag == "Node-2" && mm.RegionMismatch && mm.CountryCode == "SG" {
+			sawMismatch = true
+		}
+	}
+	if !sawMismatch {
+		t.Fatalf("expected Node-2 to carry RegionMismatch=true & CountryCode=SG in snapshot: %#v", snap[0].MembersMetrics)
+	}
+}

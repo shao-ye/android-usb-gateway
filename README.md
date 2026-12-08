@@ -50,7 +50,11 @@
 - **SIM 卡 4G 双线原生直连 + 防偷跑硬锁（`v1.4.0` 新增）**：
   - **家里 Wi-Fi + 手机卡 4G 双线并发**：在面板一键启用 `cellular-direct` 出口，同时保持 `wlan0` 与蜂窝 `rmnet_data*` 双在线，既可直接分配给热点设备拿运营商原生 4G IP，也可一键分配独立 `SOCKS5/HTTP` 多端口供指纹浏览器独占原生 4G 住宅 IP，并支持面板 **「重连 4G 换 IP」**（不掉电脑 Wi-Fi）。
   - **双保险防偷跑流量**：启用「硬锁主机仅走 Wi-Fi」后，所有常规代理、直连与 Xray 出站均硬绑定 `wlan0`，同时内核 `FORWARD` 链拦截 `rndis0/热点 → rmnet_data+`，即使家里断网，主机也绝不偷跑 1 字节手机卡流量。
-- **订阅管理（三合一自动识别 + 代理拉取 + 定时更新，`v1.5.0` 新增）**：
+- **节点出口 GeoIP 归属探测 + 代理组地区锁 + 订阅按区自动拆组与漂移清理（`v1.6.0` 新增）**：
+  - **单次测速即拿真实出口归属地**：节点测速自动返回真实出口 IP、国家/地区国旗（ISO-2）、城市与运营商 ISP（如 `🇺🇸 US · Oklahoma City · AT&T`），同时透传展示在「节点管理」与「智能代理组」成员表中；支持在订阅分组行与代理组卡片一键批量「测速本组 / 测归属」。
+  - **代理组地区锁（防跨国 IP 漂移风控）**：可为任意智能代理组绑定 `地区锁`（如 `US` / `JP` / `SG`），评分切换引擎严格只在同地区健康成员间切换；一旦检测到当前活跃节点出口国家漂移（如 `US → SG`），绕过冷却期立即熔断切回同地区节点。
+  - **订阅按地区自动拆组 + 变更清缓存 + 漂移节点自动踢出**：订阅支持选择 **「按真实地区自动拆组并锁区」**（自动生成 `GLaDOS-US`、`GLaDOS-JP`、`GLaDOS-SG` 等独立锁区代理组，未探测的匿名节点绝不混入）；定时/手动更新订阅时，若节点后端地址变化自动作废旧归属缓存并后台重测，一旦某节点归属变更，自动将其从原锁区代理组（含手动锁区组）清理并迁移至新地区组。
+- **订阅管理（三合一自动识别 + 代理拉取 + 折叠分组 + 定时更新，`v1.5.0` 新增）**：
   - **自动识别 3 大订阅格式**：直接贴入 `sing-box / SFA` 原生 JSON 订阅（无损保留 `AnyTLS` 等 1.14+ 协议）、`Shadowrocket` Base64 / 明文 URI 订阅（支持 `anytls://`）或 `Clash / Mihomo YAML` 订阅，纯 Go 零依赖解析，并自动解析 `Subscription-Userinfo` 展示已用流量与到期时间。
   - **隔离同步不碰自建节点**：每条订阅独立管理其名下节点，更新时保留原有端口映射、绝不覆盖手动自建或住宅代理节点；支持选现有代理/代理组拉取、关键词包含/排除过滤（如屏蔽 `X5` 高倍率节点）、自定义前缀、自动同步至智能代理组与 6h/12h/24h 后台定时更新。
 - **链式代理（`detour` 前置中转）+ 住宅 `HTTP/HTTPS/SOCKS5` 链接导入（`v1.4.2` 新增）**：
@@ -320,7 +324,11 @@ npx wrangler deploy
 - **SIM 4G Cellular Dual-WAN Direct Egress & Anti-Leak Wi-Fi Lock (New in `v1.4.0`)**:
   - **Concurrent Home Wi-Fi + SIM 4G**: Enable `cellular-direct` in one click to keep both `wlan0` and cellular `rmnet_data*` online simultaneously — assign native carrier 4G IPs to hotspot clients or bind a dedicated `SOCKS5/HTTP` mixed port for antidetect browser profiles, plus **1-click Rotate 4G IP** without dropping the host PC's Wi-Fi.
   - **Dual-Layer Zero-Leak Protection**: With **Lock host to Wi-Fi only** enabled, all regular proxies, `direct`, and Xray outbounds hard-bind to `wlan0` while kernel `FORWARD` drops `rndis0/hotspot → rmnet_data+`, guaranteeing zero cellular fallback even if home Wi-Fi goes down.
-- **Subscription Manager (3-in-1 Auto-Detect + Proxy Fetch + Scheduled Sync, New in `v1.5.0`)**:
+- **Real Exit GeoIP Probing, Proxy Group Region Lock & Subscription Region Auto-Splitting (New in `v1.6.0`)**:
+  - **Single-Request GeoIP Attribution**: Node probes automatically return real exit IP, country flag / ISO-2 code, city, and ISP/Org (e.g. `🇺🇸 US · Oklahoma City · AT&T`), displayed across both **Nodes** and **Smart Proxy Groups** with one-click batch probing per subscription or group.
+  - **Proxy Group Region Lock (Anti-Drift Protection)**: Lock any Smart Proxy Group to a country code (e.g. `US`, `JP`, `SG`) — failover strictly restricts candidates to matching-country members, and if the active member's real exit IP drifts to another country, it immediately fails over (bypassing cooldown) to protect antidetect browser / account sessions.
+  - **Region Auto-Splitting, Cache Invalidation & Drift Eviction**: Subscriptions support **"Auto-Split by Verified Region + Region Lock"** (auto-creating `GLaDOS-US`, `GLaDOS-JP`, `GLaDOS-SG` while keeping unverified anonymous nodes isolated until probed). On manual or scheduled subscription updates, endpoint changes invalidate stale GeoIP cache, trigger lightweight background re-probing, and automatically evict drifted nodes from locked groups (both auto-split and manual).
+- **Subscription Manager (3-in-1 Auto-Detect + Proxy Fetch + Collapsible Groups + Scheduled Sync, New in `v1.5.0`)**:
   - **Zero-Dependency 3-in-1 Parser**: Paste a native `sing-box / SFA` JSON subscription (losslessly preserving `AnyTLS` & 1.14+ options), `Shadowrocket` Base64 / URI subscription (incl. `anytls://`), or `Clash / Mihomo YAML` URL — auto-detects format and parses `Subscription-Userinfo` usage & expiry headers.
   - **Scoped Isolation & Power Filters**: Syncing updates only nodes owned by that subscription while keeping manual/residential nodes and existing port assignments intact; supports fetching via an existing proxy/group, include/exclude keyword filters (e.g. drop `X5` nodes), tag prefixes, auto-syncing into a Smart Proxy Group, and 6h/12h/24h background schedules.
 - **Chained Proxying (`detour` Dialer Relay) & Residential `HTTP/HTTPS/SOCKS5` URI Import (New in `v1.4.2`)**:

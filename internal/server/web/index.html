@@ -450,7 +450,14 @@
           </select>
         </div>
         <div class="form-row"><label data-i18n="sub.prefix_label">节点名前缀（可选）</label><input id="subPrefixInput" data-i18n-placeholder="sub.prefix_ph" placeholder="例如 GL-" /></div>
-        <div class="form-row"><label data-i18n="sub.group_label">自动同步至智能代理组（可选）</label><input id="subGroupInput" data-i18n-placeholder="sub.group_ph" placeholder="例如 GLaDOS-Auto" /></div>
+        <div class="form-row"><label data-i18n="sub.group_label">自动同步至智能代理组 / 前缀（可选）</label><input id="subGroupInput" data-i18n-placeholder="sub.group_ph" placeholder="例如 GLaDOS" /></div>
+        <div class="form-row">
+          <label data-i18n="sub.gmode_label">代理组分组模式</label>
+          <select id="subGroupModeSelect">
+            <option value="region" data-i18n="sub.gmode_region">按真实地区自动拆组并锁区（推荐，如 GLaDOS-US/JP）</option>
+            <option value="single" data-i18n="sub.gmode_single">全部合并为单个代理组</option>
+          </select>
+        </div>
         <div class="form-row"><label data-i18n="sub.inc_label">仅保留包含关键词（逗号分隔，可选）</label><input id="subIncludeInput" data-i18n-placeholder="sub.inc_ph" placeholder="例如 US, JP, SG" /></div>
         <div class="form-row"><label data-i18n="sub.exc_label">排除关键词（逗号分隔，可选）</label><input id="subExcludeInput" data-i18n-placeholder="sub.exc_ph" placeholder="例如 X5, 到期, 剩余" /></div>
       </div>
@@ -501,6 +508,24 @@
           <option value="stable" data-i18n="mod.grp_strat_stable">粘性稳态优先（推荐：成功率65% + 延迟25% + 抖动10%，防止频繁换IP）</option>
           <option value="latency" data-i18n="mod.grp_strat_latency">低延迟优先（成功率45% + 延迟45% + 抖动10%）</option>
         </select>
+      </div>
+      <div class="form-row">
+        <label data-i18n="mod.grp_region_label">地区锁（可选，留空不限；填写 2 位国家码如 US / JP / SG，防跨国漂移）</label>
+        <input id="grpLockedRegionInput" list="regionCodeList" maxlength="4" data-i18n-placeholder="mod.grp_region_ph" placeholder="不限（例如 US、JP、SG、HK、DE）" />
+        <datalist id="regionCodeList">
+          <option value="US">United States (美国)</option>
+          <option value="JP">Japan (日本)</option>
+          <option value="SG">Singapore (新加坡)</option>
+          <option value="HK">Hong Kong (香港)</option>
+          <option value="TW">Taiwan (台湾)</option>
+          <option value="DE">Germany (德国)</option>
+          <option value="GB">United Kingdom (英国)</option>
+          <option value="KR">South Korea (韩国)</option>
+          <option value="CA">Canada (加拿大)</option>
+          <option value="AU">Australia (澳大利亚)</option>
+          <option value="NL">Netherlands (荷兰)</option>
+          <option value="FR">France (法国)</option>
+        </datalist>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px">
         <div class="form-row"><label data-i18n="mod.grp_intv">探测周期 (秒)</label><input id="grpIntervalInput" type="number" min="15" value="60" /></div>
