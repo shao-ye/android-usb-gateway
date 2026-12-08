@@ -756,15 +756,16 @@ function renderSubscriptions() {
     const fmtLabel = fmtMap[s.format] || s.format || t('sub.fmt_auto');
     const opts = [];
     opts.push(s.proxy_tag ? t('sub.via_proxy', { tag: s.proxy_tag }) : t('sub.via_direct'));
-    if (s.group_tag) {
+    const grpPrefix = s.group_mode === 'none' ? '' : (s.group_tag || (s.group_mode === 'region' || s.group_mode === 'single' ? s.name : ''));
+    if (grpPrefix) {
       if (s.group_mode === 'region') {
         const selRegs = Array.isArray(s.selected_regions) && s.selected_regions.length ? s.selected_regions : null;
         const mgCnt = (s.managed_groups || []).length;
         opts.push(selRegs
-          ? `→ ${s.group_tag}-[${selRegs.join(',')}]`
-          : `→ ${s.group_tag}-* (${t('sub.gmode_region_short')}${mgCnt > 0 ? ' · ' + mgCnt : ''})`);
+          ? `→ ${grpPrefix}-[${selRegs.join(',')}]`
+          : `→ ${grpPrefix}-* (${t('sub.gmode_region_short')}${mgCnt > 0 ? ' · ' + mgCnt : ''})`);
       } else {
-        opts.push(`→ ${s.group_tag}`);
+        opts.push(`→ ${grpPrefix}`);
       }
     }
     if (s.detour) opts.push(`⛓ ${s.detour}`);
@@ -917,7 +918,13 @@ function openSubModal(idx) {
   document.getElementById('subPrefixInput').value = s.tag_prefix || '';
   document.getElementById('subGroupInput').value = s.group_tag || '';
   const gmEl = document.getElementById('subGroupModeSelect');
-  if (gmEl) gmEl.value = s.group_mode === 'region' ? 'region' : 'single';
+  if (gmEl) {
+    if (s.group_mode === 'region' || s.group_mode === 'single' || s.group_mode === 'none') {
+      gmEl.value = s.group_mode;
+    } else {
+      gmEl.value = s.group_tag ? 'single' : 'none';
+    }
+  }
   document.getElementById('subIncludeInput').value = s.include_filter || '';
   document.getElementById('subExcludeInput').value = s.exclude_filter || '';
   const exUnstableEl = document.getElementById('subExcludeUnstableChk');
@@ -1181,11 +1188,12 @@ function renderNodes() {
     const boundPorts = items.reduce((acc, it) => acc + ((state.ports[it.o.tag] || 0) > 0 ? 1 : 0), 0);
     const metaBits = [fmtMap[s.format] || s.format || t('sub.fmt_auto')];
     if (boundPorts > 0) metaBits.push(t('nodes.sub_ports_bound', { n: boundPorts }));
-    if (s.group_tag) {
+    const grpPrefix = s.group_mode === 'none' ? '' : (s.group_tag || (s.group_mode === 'region' || s.group_mode === 'single' ? s.name : ''));
+    if (grpPrefix) {
       const selRegs = Array.isArray(s.selected_regions) && s.selected_regions.length ? s.selected_regions : null;
       metaBits.push(s.group_mode === 'region'
-        ? (selRegs ? `→ ${s.group_tag}-[${selRegs.join(',')}]` : `→ ${s.group_tag}-* (${t('sub.gmode_region_short')})`)
-        : `→ ${s.group_tag}`);
+        ? (selRegs ? `→ ${grpPrefix}-[${selRegs.join(',')}]` : `→ ${grpPrefix}-* (${t('sub.gmode_region_short')})`)
+        : `→ ${grpPrefix}`);
     }
     if (s.detour) metaBits.push(`⛓ ${s.detour}`);
     let testedCnt = 0, okCnt = 0, minMs = Infinity;

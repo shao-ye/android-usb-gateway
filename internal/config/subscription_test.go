@@ -376,4 +376,14 @@ func TestUnstableRotatingNodeAutoIsolationAndSelectedRegions(t *testing.T) {
 	if findGroup("GLaDOS-US") == nil || findGroup("GLaDOS-JP") == nil {
 		t.Fatalf("expected selected GLaDOS-US and GLaDOS-JP retained")
 	}
+
+	// Blank GroupTag in region mode must fall back to subscription Name ("jsdn" -> "jsdn-US")
+	sub2 := SubscriptionSpec{Name: "jsdn", GroupMode: "region", GroupTag: ""}
+	if got := sub2.EffectiveGroupPrefix(); got != "jsdn" {
+		t.Fatalf("expected EffectiveGroupPrefix=jsdn, got %q", got)
+	}
+	sub3 := SubscriptionSpec{Name: "jsdn", GroupMode: "none", GroupTag: "jsdn"}
+	if got := sub3.EffectiveGroupPrefix(); got != "" {
+		t.Fatalf("expected empty prefix in none mode, got %q", got)
+	}
 }

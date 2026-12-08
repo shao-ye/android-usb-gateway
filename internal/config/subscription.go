@@ -65,6 +65,25 @@ func (s SubscriptionSpec) IsExcludeUnstable() bool {
 	return s.ExcludeUnstable == nil || *s.ExcludeUnstable
 }
 
+// EffectiveGroupPrefix returns the proxy group tag (or prefix in region mode).
+// When GroupMode is "region" (or explicit "single") and GroupTag is left blank,
+// it falls back to the subscription Name so users don't have to type the name twice.
+func (s SubscriptionSpec) EffectiveGroupPrefix() string {
+	if s.GroupMode == "none" {
+		return ""
+	}
+	if gt := strings.TrimSpace(s.GroupTag); gt != "" {
+		return gt
+	}
+	if s.GroupMode == "region" || s.GroupMode == "single" {
+		name := strings.TrimSpace(s.Name)
+		if name != "" && name != "direct" && name != "block" && name != "manual-select" && name != "auto-select" && name != CellularOutboundTag {
+			return name
+		}
+	}
+	return ""
+}
+
 func newSubID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
@@ -89,7 +108,7 @@ func (m *Manager) SaveSubscription(spec SubscriptionSpec) (SubscriptionSpec, err
 	spec.Detour = strings.TrimSpace(spec.Detour)
 	spec.GroupTag = strings.TrimSpace(spec.GroupTag)
 	spec.GroupMode = strings.ToLower(strings.TrimSpace(spec.GroupMode))
-	if spec.GroupMode != "region" && spec.GroupMode != "single" {
+	if spec.GroupMode != "region" && spec.GroupMode != "single" && spec.GroupMode != "none" {
 		spec.GroupMode = ""
 	}
 	spec.SelectedRegions = mergeSeenCountries(spec.SelectedRegions)
@@ -488,10 +507,11 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 	cleanDanglingOutboundRefs(cfg, &ms, allObs, removedMap)
 
 	// Optionally sync a managed Smart Proxy Group (single mode); region mode is reconciled below.
-	if sub.GroupTag != "" && sub.GroupMode != "region" && len(newTags) > 0 {
+	singleGroupTag := sub.EffectiveGroupPrefix()
+	if singleGroupTag != "" && sub.GroupMode != "region" && sub.GroupMode != "none" && len(newTags) > 0 {
 		grpIdx := -1
 		for i, g := range ms.Groups {
-			if g.Tag == sub.GroupTag {
+			if g.Tag == singleGroupTag {
 				grpIdx = i
 				break
 			}
@@ -503,7 +523,7 @@ func (m *Manager) SyncSubscriptionNodes(subID string, parsed []uri.ParsedNode, f
 			}
 		} else {
 			ms.Groups = append(ms.Groups, ProxyGroupSpec{
-				Tag:             sub.GroupTag,
+				Tag:             singleGroupTag,
 				Members:         append([]string(nil), newTags...),
 				Current:         newTags[0],
 				Strategy:        "stable",
@@ -759,10 +779,28 @@ func reconcileRegionGroupsUnlocked(cfg map[string]any, ms *MetaStore) (updatedGr
 		changed = true
 	}
 
-	// 1. Reconcile subscriptions configured with GroupMode == "region"
+	// 1. Reconcile subscriptions configured with GroupMode == "region" (or clean up if switched to "none")
 	for si := range ms.Subscriptions {
 		sub := &ms.Subscriptions[si]
-		prefix := strings.TrimSpace(sub.GroupTag)
+		if sub.GroupMode == "none" && len(sub.ManagedGroups) > 0 {
+			for _, oldTag := range sub.ManagedGroups {
+				for gi, g := range ms.Groups {
+					if g.Tag == oldTag {
+						ms.Groups = append(ms.Groups[:gi], ms.Groups[gi+1:]...)
+						removeSelectorOutbound(cfg, oldTag)
+						delete(ms.Ports, oldTag)
+						delete(ms.TestResults, oldTag)
+						cleanDanglingOutboundRefs(cfg, ms, extractOutboundList(cfg), map[string]bool{oldTag: true})
+						markGroup(oldTag)
+						break
+					}
+				}
+			}
+			sub.ManagedGroups = nil
+			changed = true
+			continue
+		}
+		prefix := sub.EffectiveGroupPrefix()
 		if sub.GroupMode != "region" || prefix == "" {
 			continue
 		}

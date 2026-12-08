@@ -450,12 +450,13 @@
           </select>
         </div>
         <div class="form-row"><label data-i18n="sub.prefix_label">节点名前缀（可选）</label><input id="subPrefixInput" data-i18n-placeholder="sub.prefix_ph" placeholder="例如 GL-" /></div>
-        <div class="form-row"><label data-i18n="sub.group_label">自动同步至智能代理组 / 前缀（可选）</label><input id="subGroupInput" data-i18n-placeholder="sub.group_ph" placeholder="例如 GLaDOS" /></div>
+        <div class="form-row"><label data-i18n="sub.group_label">代理组名称 / 前缀（留空默认用订阅名）</label><input id="subGroupInput" data-i18n-placeholder="sub.group_ph" placeholder="留空默认用订阅名（如 jsdn → jsdn-US）" /></div>
         <div class="form-row">
           <label data-i18n="sub.gmode_label">代理组分组模式</label>
           <select id="subGroupModeSelect" onchange="onSubGroupModeChange()">
-            <option value="region" data-i18n="sub.gmode_region">按真实地区自动拆组并锁区（推荐，如 GLaDOS-US/JP）</option>
+            <option value="region" data-i18n="sub.gmode_region">按真实地区自动拆组并锁区（推荐，防跨国漂移）</option>
             <option value="single" data-i18n="sub.gmode_single">全部合并为单个代理组</option>
+            <option value="none" data-i18n="sub.gmode_none">不自动创建代理组（仅导入节点）</option>
           </select>
         </div>
         <div class="form-row"><label data-i18n="sub.inc_label">仅保留包含关键词（逗号分隔，可选）</label><input id="subIncludeInput" data-i18n-placeholder="sub.inc_ph" placeholder="例如 US, JP, SG" /></div>

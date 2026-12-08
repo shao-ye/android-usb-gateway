@@ -57,7 +57,7 @@ func (s *Server) handleSaveSubscription(w http.ResponseWriter, r *http.Request) 
 		}
 		resp["sync"] = syncRes
 		resp["subscription"] = syncRes.Subscription
-	} else if saved.GroupMode == "region" {
+	} else if saved.GroupMode == "region" || saved.GroupMode == "none" {
 		if upd, ev, err := s.Mgr.ReconcileRegionGroups(); err == nil {
 			resp["reconciled"] = map[string]any{"updated_groups": upd, "evicted": ev}
 		}
