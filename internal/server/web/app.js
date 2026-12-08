@@ -95,8 +95,23 @@ function syncAllInputTitles() {
 document.addEventListener('input', e => syncElementTitle(e.target));
 document.addEventListener('change', e => syncElementTitle(e.target));
 
+function outboundSortRank(o) {
+  if (!o) return 9;
+  if (o.tag === 'direct') return 0;
+  if (o.tag === 'cellular-direct') return 1;
+  if (o.type === 'selector' || o.type === 'urltest') return 2;
+  return 3;
+}
+
+function sortedOutbounds() {
+  return (state.outbounds || [])
+    .map((o, idx) => ({ o, idx }))
+    .sort((a, b) => (outboundSortRank(a.o) - outboundSortRank(b.o)) || (a.idx - b.idx))
+    .map(it => it.o);
+}
+
 function outboundOptions(selected) {
-  return state.outbounds.map(o => {
+  return sortedOutbounds().map(o => {
     const label = o.tag === 'cellular-direct' ? t('common.cellular_direct') : (o.type === 'selector' ? t('common.proxy_group') : o.type);
     return `<option value="${escapeHtml(o.tag)}" ${o.tag === selected ? 'selected' : ''}>${escapeHtml(o.tag)} (${escapeHtml(label)})</option>`;
   }).join('');
@@ -795,7 +810,7 @@ function renderSubscriptions() {
 
 function subFetchProxyOptions(selected) {
   const opts = [`<option value="" ${!selected ? 'selected' : ''}>${escapeHtml(t('sub.via_direct'))}</option>`];
-  for (const o of state.outbounds) {
+  for (const o of sortedOutbounds()) {
     if (!o.tag || o.tag === 'direct' || o.type === 'block' || o.type === 'dns') continue;
     const label = o.tag === 'cellular-direct'
       ? t('common.cellular_direct')
@@ -1066,7 +1081,7 @@ async function deleteSubscription(id, name, nodeCount) {
 function detourOptions(curTag, selected) {
   const opts = [`<option value="" ${!selected ? 'selected' : ''}>${escapeHtml(t('nodes.detour_none'))}</option>`];
   const seen = new Set();
-  for (const o of state.outbounds) {
+  for (const o of sortedOutbounds()) {
     if (!o.tag || o.tag === curTag || o.tag === 'direct' || o.type === 'block' || o.type === 'dns') continue;
     seen.add(o.tag);
     const label = o.tag === 'cellular-direct'
@@ -1168,13 +1183,7 @@ function renderNodes() {
       manualItems.push({ o, idx });
     }
   });
-  const nodeSortRank = (o) => {
-    if (o.tag === 'direct') return 0;
-    if (o.tag === 'cellular-direct') return 1;
-    if (o.type === 'selector' || o.type === 'urltest') return 2;
-    return 3;
-  };
-  manualItems.sort((a, b) => (nodeSortRank(a.o) - nodeSortRank(b.o)) || (a.idx - b.idx));
+  manualItems.sort((a, b) => (outboundSortRank(a.o) - outboundSortRank(b.o)) || (a.idx - b.idx));
   const manualRows = manualItems.map(it => renderNodeRow(it.o, it.idx, false, false));
 
   const subSectionRows = [];
