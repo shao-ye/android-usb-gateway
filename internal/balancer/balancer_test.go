@@ -365,3 +365,95 @@ func TestActiveWatchdogFastFailoverAndClashRestartFilter(t *testing.T) {
 		t.Fatalf("expected fast-path watchdog failover to Node-2 within 15s tick, got active=%s switches=%d", active, switchCount)
 	}
 }
+
+func TestAdaptiveIdleThrottlingAndInstantWakeup(t *testing.T) {
+	m := setupTestGroupManager(t)
+	now := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+
+	var mu sync.Mutex
+	conns := map[string]int{}
+	probeCalls := 0
+
+	eng := NewEngine(m, "")
+	eng.NowFn = func() time.Time { return now }
+	eng.RecheckDelay = 0
+	eng.QueryNowFn = func(ctx context.Context, groupTag string) (string, error) { return "Node-1", nil }
+	eng.SwitchFn = func(ctx context.Context, groupTag, memberTag string) error { return nil }
+	eng.ActiveConnsFn = func(ctx context.Context) (map[string]int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		cp := make(map[string]int, len(conns))
+		for k, v := range conns {
+			cp[k] = v
+		}
+		return cp, nil
+	}
+	eng.ProbeFn = func(ctx context.Context, tag string) (int64, error) {
+		mu.Lock()
+		probeCalls++
+		mu.Unlock()
+		return 200, nil
+	}
+
+	// 1. Initial startup warmup always probes once even with 0 connections
+	eng.EvaluateDue(context.Background(), false)
+	if probeCalls != 3 {
+		t.Fatalf("expected 3 initial warmup probes, got %d", probeCalls)
+	}
+
+	// 2. With 0 connections, group enters idle mode: 15s fast watchdog & 60s/180s sweeps are skipped
+	probeCalls = 0
+	now = now.Add(15 * time.Second)
+	eng.CheckActiveMembers(context.Background())
+	now = now.Add(45 * time.Second) // +60s
+	eng.EvaluateDue(context.Background(), false)
+	now = now.Add(120 * time.Second) // +180s
+	eng.EvaluateDue(context.Background(), false)
+	if probeCalls != 0 {
+		t.Fatalf("expected 0 probes while idle (<300s), got %d", probeCalls)
+	}
+	snap := eng.Snapshot(context.Background())
+	if !snap[0].IdleMode || snap[0].ActiveConns != 0 || snap[0].EffectiveIntervalSec != 300 {
+		t.Fatalf("expected idle mode 300s in snapshot, got %+v", snap[0])
+	}
+
+	// 3. At +300s (5m), low-frequency keepalive sweep runs once
+	now = now.Add(120 * time.Second) // +300s
+	eng.EvaluateDue(context.Background(), false)
+	if probeCalls != 3 {
+		t.Fatalf("expected 3 low-frequency keepalive probes at 300s, got %d", probeCalls)
+	}
+
+	// 4. Advance 90s while still idle (not yet 300s), then a live connection arrives -> instant wakeup!
+	probeCalls = 0
+	now = now.Add(90 * time.Second)
+	mu.Lock()
+	conns["代理组A"] = 2
+	mu.Unlock()
+	eng.EvaluateDue(context.Background(), false)
+	if probeCalls != 3 {
+		t.Fatalf("expected immediate wakeup probe when connection arrives (90s >= 60s), got %d", probeCalls)
+	}
+	snap = eng.Snapshot(context.Background())
+	if snap[0].IdleMode || snap[0].ActiveConns != 2 || snap[0].EffectiveIntervalSec != 60 {
+		t.Fatalf("expected active mode 60s with 2 conns, got %+v", snap[0])
+	}
+
+	// 5. Connection closes -> stays ACTIVE inside 5m grace window (15s watchdog still probes active member)
+	probeCalls = 0
+	mu.Lock()
+	delete(conns, "代理组A")
+	mu.Unlock()
+	now = now.Add(15 * time.Second)
+	eng.CheckActiveMembers(context.Background())
+	if probeCalls != 1 {
+		t.Fatalf("expected 1 active-member watchdog probe during 5m grace window, got %d", probeCalls)
+	}
+
+	// 6. After 5m grace window expires with 0 connections -> returns to IDLE
+	now = now.Add(5 * time.Minute)
+	snap = eng.Snapshot(context.Background())
+	if !snap[0].IdleMode || snap[0].EffectiveIntervalSec != 300 {
+		t.Fatalf("expected return to idle mode after 5m grace, got %+v", snap[0])
+	}
+}

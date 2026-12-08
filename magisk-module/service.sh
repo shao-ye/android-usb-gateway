@@ -9,6 +9,7 @@ WATCHPID=/data/local/tmp/s8-watchdog.pid
 USBIFFILE=/data/local/tmp/s8-usb-if
 HOTSPOTIFFILE=/data/local/tmp/s8-hotspot-if
 CELLIFFILE=/data/local/tmp/s8-cellular-if
+CELLSYSFLAG=/data/local/tmp/s8-cell-sys-applied
 CELLCONF="$MODDIR/s8-cellular.conf"
 BLOCKMACFILE="$MODDIR/s8-blocked-macs.txt"
 BIN=/data/local/tmp/s8-sing-box
@@ -246,11 +247,15 @@ ensure_rules() {
 
   # Dual-WAN cellular support & strict anti-leak firewall when LOCK_WIFI=1
   if [ "$CELL_ENABLED" = "1" ]; then
-    if [ "$(settings get global mobile_data_always_on 2>/dev/null)" != "1" ]; then
-      settings put global mobile_data_always_on 1 >/dev/null 2>&1 || true
-    fi
-    if [ "$(settings get global wifi_watchdog_poor_network_test_enabled 2>/dev/null)" != "0" ]; then
-      settings put global wifi_watchdog_poor_network_test_enabled 0 >/dev/null 2>&1 || true
+    # Apply global Android cellular settings once per enable/boot to avoid spawning Java app_process every 5s
+    if [ ! -f "$CELLSYSFLAG" ]; then
+      if [ "$(settings get global mobile_data_always_on 2>/dev/null)" != "1" ]; then
+        settings put global mobile_data_always_on 1 >/dev/null 2>&1 || true
+      fi
+      if [ "$(settings get global wifi_watchdog_poor_network_test_enabled 2>/dev/null)" != "0" ]; then
+        settings put global wifi_watchdog_poor_network_test_enabled 0 >/dev/null 2>&1 || true
+      fi
+      touch "$CELLSYSFLAG" 2>/dev/null || true
     fi
     cell_if=$(detect_cellular_if 2>/dev/null || true)
     if [ -n "$cell_if" ]; then
@@ -270,7 +275,7 @@ ensure_rules() {
       done
     fi
   else
-    rm -f "$CELLIFFILE" 2>/dev/null || true
+    rm -f "$CELLIFFILE" "$CELLSYSFLAG" 2>/dev/null || true
     for cif in rmnet_data+ ccmni+; do
       ipt -D FORWARD -i "$USB_IF" -o "$cif" -j DROP 2>/dev/null || true
     done
@@ -578,6 +583,7 @@ ensure_battery() {
 }
 
 : > "$WLOG"
+rm -f "$CELLSYSFLAG" 2>/dev/null || true
 ensure_rules
 ensure_rndis || true
 ensure_services

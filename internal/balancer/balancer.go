@@ -25,6 +25,9 @@ const (
 	healthyMaxLatMs       = 2000.0
 	degradedMinScoreDelta = 8.0
 	maxProbeParallel      = 8
+	idleGracePeriod       = 5 * time.Minute
+	idleMinInterval       = 300 * time.Second
+	idleIntervalMult      = 5
 )
 
 type ProbeSample struct {
@@ -86,37 +89,44 @@ type SwitchEvent struct {
 
 type GroupStatus struct {
 	config.ProxyGroupSpec
-	EffectiveCurrent string          `json:"effective_current"`
-	LastEvalAt       *time.Time      `json:"last_eval_at,omitempty"`
-	LastSwitchAt     *time.Time      `json:"last_switch_at,omitempty"`
-	LastSwitchReason string          `json:"last_switch_reason,omitempty"`
-	MembersMetrics   []MemberMetrics `json:"members_metrics"`
-	SwitchHistory    []SwitchEvent   `json:"switch_history,omitempty"`
+	EffectiveCurrent     string          `json:"effective_current"`
+	LastEvalAt           *time.Time      `json:"last_eval_at,omitempty"`
+	LastSwitchAt         *time.Time      `json:"last_switch_at,omitempty"`
+	LastSwitchReason     string          `json:"last_switch_reason,omitempty"`
+	ActiveConns          int             `json:"active_conns"`
+	IdleMode             bool            `json:"idle_mode"`
+	EffectiveIntervalSec int             `json:"effective_interval_sec"`
+	MembersMetrics       []MemberMetrics `json:"members_metrics"`
+	SwitchHistory        []SwitchEvent   `json:"switch_history,omitempty"`
 }
 
 type groupRuntime struct {
 	lastEvalAt       time.Time
 	lastSwitchAt     time.Time
 	lastSwitchReason string
+	lastActiveAt     time.Time
+	activeConns      int
 	history          []SwitchEvent
 }
 
 // Engine periodically probes group members via Clash API, computes multi-dimensional health scores,
 // and hot-switches selector outbounds without dropping active connections.
 type Engine struct {
-	Mgr          *config.Manager
-	ClashAddr    string
-	ProbeFn      func(ctx context.Context, tag string) (int64, error)
-	SwitchFn     func(ctx context.Context, groupTag, memberTag string) error
-	QueryNowFn   func(ctx context.Context, groupTag string) (string, error)
-	NowFn        func() time.Time
-	RecheckDelay time.Duration
+	Mgr           *config.Manager
+	ClashAddr     string
+	ProbeFn       func(ctx context.Context, tag string) (int64, error)
+	SwitchFn      func(ctx context.Context, groupTag, memberTag string) error
+	QueryNowFn    func(ctx context.Context, groupTag string) (string, error)
+	ActiveConnsFn func(ctx context.Context) (map[string]int, error)
+	NowFn         func() time.Time
+	RecheckDelay  time.Duration
 
-	evalMu  sync.Mutex
-	mu      sync.Mutex
-	samples map[string][]ProbeSample
-	groups  map[string]*groupRuntime
-	client  *http.Client
+	evalMu          sync.Mutex
+	mu              sync.Mutex
+	activityTracked bool
+	samples         map[string][]ProbeSample
+	groups          map[string]*groupRuntime
+	client          *http.Client
 }
 
 func NewEngine(mgr *config.Manager, clashAddr string) *Engine {
@@ -132,6 +142,9 @@ func NewEngine(mgr *config.Manager, clashAddr string) *Engine {
 	e.ProbeFn = e.clashProbeDelay
 	e.SwitchFn = e.clashSwitchSelector
 	e.QueryNowFn = e.clashQuerySelectorNow
+	if clashAddr != "" {
+		e.ActiveConnsFn = e.clashActiveGroupConns
+	}
 	return e
 }
 
@@ -140,6 +153,67 @@ func (e *Engine) now() time.Time {
 		return e.NowFn()
 	}
 	return time.Now()
+}
+
+// refreshActivity queries live Clash connections to update each group's active connection count
+// and last-active timestamp for adaptive active/idle probe throttling.
+func (e *Engine) refreshActivity(ctx context.Context) {
+	if e.ActiveConnsFn == nil {
+		return
+	}
+	counts, err := e.ActiveConnsFn(ctx)
+	if err != nil {
+		return
+	}
+	now := e.now()
+	e.mu.Lock()
+	e.activityTracked = true
+	for tag, rt := range e.groups {
+		if cnt := counts[tag]; cnt > 0 {
+			rt.activeConns = cnt
+			rt.lastActiveAt = now
+		} else {
+			rt.activeConns = 0
+		}
+	}
+	for tag, cnt := range counts {
+		if cnt <= 0 {
+			continue
+		}
+		rt := e.groups[tag]
+		if rt == nil {
+			rt = &groupRuntime{}
+			e.groups[tag] = rt
+		}
+		rt.activeConns = cnt
+		rt.lastActiveAt = now
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) isGroupIdleLocked(rt *groupRuntime, now time.Time) bool {
+	if !e.activityTracked || rt == nil || rt.lastEvalAt.IsZero() {
+		return false
+	}
+	if rt.activeConns > 0 {
+		return false
+	}
+	if !rt.lastActiveAt.IsZero() && now.Sub(rt.lastActiveAt) < idleGracePeriod {
+		return false
+	}
+	return true
+}
+
+func effectiveGroupInterval(g config.ProxyGroupSpec, idle bool) time.Duration {
+	base := time.Duration(g.IntervalSec) * time.Second
+	if !idle {
+		return base
+	}
+	slow := base * idleIntervalMult
+	if slow < idleMinInterval {
+		slow = idleMinInterval
+	}
+	return slow
 }
 
 // Start runs the background health evaluation loop until ctx is cancelled.
@@ -180,6 +254,7 @@ func (e *Engine) CheckActiveMembers(ctx context.Context) {
 	if len(ms.Groups) == 0 {
 		return
 	}
+	e.refreshActivity(ctx)
 	now := e.now()
 
 	type watchItem struct {
@@ -197,6 +272,10 @@ func (e *Engine) CheckActiveMembers(ctx context.Context) {
 			continue
 		}
 		rt := e.groups[g.Tag]
+		// Skip 15s fast watchdog for idle groups (no traffic for >= 5m) to save battery/quota.
+		if e.isGroupIdleLocked(rt, now) {
+			continue
+		}
 		// If this group is already due for full EvaluateDue right now, let EvaluateDue handle it.
 		if rt == nil || rt.lastEvalAt.IsZero() || now.Sub(rt.lastEvalAt) >= time.Duration(g.IntervalSec)*time.Second {
 			continue
@@ -305,6 +384,9 @@ func (e *Engine) EvaluateDue(ctx context.Context, force bool) {
 	if len(ms.Groups) == 0 {
 		return
 	}
+	if !force {
+		e.refreshActivity(ctx)
+	}
 	now := e.now()
 	var targetGroups []config.ProxyGroupSpec
 	neededMembers := map[string]bool{}
@@ -320,7 +402,8 @@ func (e *Engine) EvaluateDue(ctx context.Context, force bool) {
 			rt = &groupRuntime{}
 			e.groups[g.Tag] = rt
 		}
-		if !force && !rt.lastEvalAt.IsZero() && now.Sub(rt.lastEvalAt) < time.Duration(g.IntervalSec)*time.Second {
+		dueInterval := effectiveGroupInterval(g, e.isGroupIdleLocked(rt, now))
+		if !force && !rt.lastEvalAt.IsZero() && now.Sub(rt.lastEvalAt) < dueInterval {
 			continue
 		}
 		targetGroups = append(targetGroups, g)
@@ -411,6 +494,7 @@ func (e *Engine) SelectManual(ctx context.Context, groupTag, memberTag string) e
 		e.groups[groupTag] = rt
 	}
 	prev := found.Current
+	rt.lastActiveAt = now
 	rt.lastSwitchAt = now
 	rt.lastSwitchReason = "手动切换"
 	rt.history = appendEvent(rt.history, SwitchEvent{
@@ -425,6 +509,8 @@ func (e *Engine) SelectManual(ctx context.Context, groupTag, memberTag string) e
 
 // Snapshot returns current evaluation metrics and switch history for all configured groups.
 func (e *Engine) Snapshot(ctx context.Context) []GroupStatus {
+	e.refreshActivity(ctx)
+	now := e.now()
 	ms := e.Mgr.LoadMeta()
 	out := make([]GroupStatus, 0, len(ms.Groups))
 	for _, rawG := range ms.Groups {
@@ -444,12 +530,17 @@ func (e *Engine) Snapshot(ctx context.Context) []GroupStatus {
 			applyMemberGeo(&mm, g.LockedRegion, ms.TestResults)
 			metrics = append(metrics, mm)
 		}
+		idle := e.isGroupIdleLocked(rt, now)
+		effIntv := int(effectiveGroupInterval(g, idle).Seconds())
 		st := GroupStatus{
-			ProxyGroupSpec:   g,
-			EffectiveCurrent: eff,
-			MembersMetrics:   metrics,
+			ProxyGroupSpec:       g,
+			EffectiveCurrent:     eff,
+			IdleMode:             idle,
+			EffectiveIntervalSec: effIntv,
+			MembersMetrics:       metrics,
 		}
 		if rt != nil {
+			st.ActiveConns = rt.activeConns
 			if !rt.lastEvalAt.IsZero() {
 				t := rt.lastEvalAt
 				st.LastEvalAt = &t
@@ -776,4 +867,42 @@ func (e *Engine) clashQuerySelectorNow(ctx context.Context, groupTag string) (st
 		return "", err
 	}
 	return out.Now, nil
+}
+
+func (e *Engine) clashActiveGroupConns(ctx context.Context) (map[string]int, error) {
+	if e.ClashAddr == "" {
+		return nil, fmt.Errorf("Clash API 未启用")
+	}
+	u := fmt.Sprintf("http://%s/connections", e.ClashAddr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Connections []struct {
+			Chains []string `json:"chains"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int, 16)
+	for _, c := range out.Connections {
+		seen := map[string]bool{}
+		for _, ch := range c.Chains {
+			if ch != "" && !seen[ch] {
+				seen[ch] = true
+				counts[ch]++
+			}
+		}
+	}
+	return counts, nil
 }

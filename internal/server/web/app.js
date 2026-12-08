@@ -1801,6 +1801,16 @@ function renderGroups() {
     const lockBadge = lockedCC
       ? `<span class="badge info">🔒 ${escapeHtml(t('grp.locked_badge', { cc: regionLabel(lockedCC) }))}</span>`
       : '';
+    let activityBadge = '';
+    if (g.enabled !== false) {
+      if ((g.active_conns || 0) > 0) {
+        activityBadge = `<span class="badge ok">${escapeHtml(t('grp.mode_active', { n: g.active_conns }))}</span>`;
+      } else if (g.idle_mode) {
+        const effSec = g.effective_interval_sec || 300;
+        const effMin = Math.max(1, Math.round(effSec / 60));
+        activityBadge = `<span class="badge" title="${escapeHtml(t('grp.mode_idle_tip', { sec: effSec }))}">${escapeHtml(t('grp.mode_idle', { min: effMin }))}</span>`;
+      }
+    }
     const rows = metrics.map(m => {
       const isCur = m.tag === cur;
       let statusHtml = `<span class="badge">${escapeHtml(t('grp.st_pending'))}</span>`;
@@ -1862,6 +1872,7 @@ function renderGroups() {
             <button type="button" class="hs-toggle" onclick="event.stopPropagation();toggleGroupCard('${escapeHtml(g.tag)}')">${arrow} ${escapeHtml(t('grp.members_cnt', { n: memberCnt }))}</button>
             ${lockBadge}
             ${healthBadge}
+            ${activityBadge}
             <span class="badge">${escapeHtml(stLabel)}</span>
             ${enBadge}
             <span class="badge ok">${escapeHtml(t('grp.cur_badge', { cur }))}</span>
