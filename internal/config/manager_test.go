@@ -1112,3 +1112,78 @@ func TestChainedProxyDetourLifecycle(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveOutboundInPlaceRename(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	metaPath := filepath.Join(dir, "meta.json")
+	raw := `{
+  "dns": {
+    "servers": [
+      {"tag": "dns-direct", "type": "udp", "server": "223.5.5.5"},
+      {"tag": "dns-remote", "type": "tcp", "server": "8.8.8.8", "detour": "US-Front"}
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {"type": "tproxy", "tag": "s8-tproxy", "listen": "0.0.0.0", "listen_port": 12345}
+  ],
+  "outbounds": [
+    {"type": "direct", "tag": "direct"},
+    {"type": "vless", "tag": "US-Front", "server": "front.example.com", "server_port": 443},
+    {"type": "http", "tag": "Old-Res", "server": "res.example.com", "server_port": 7154, "detour": "US-Front"}
+  ],
+  "route": {
+    "final": "US-Front",
+    "rules": []
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{ConfigPath: cfgPath, MetaPath: metaPath}
+	if err := m.SetNodePort("Old-Res", 20045); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AssignDevice("192.168.42.88", "Old-Res"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rename Old-Res -> New-Res in-place via SaveOutbound
+	edited := map[string]any{
+		"type":        "http",
+		"tag":         "New-Res",
+		"server":      "res2.example.com",
+		"server_port": 7154,
+		"detour":      "US-Front",
+	}
+	if err := m.SaveOutbound(edited, true, "Old-Res"); err != nil {
+		t.Fatalf("SaveOutbound rename failed: %v", err)
+	}
+
+	cfg, _ := m.LoadRaw()
+	obs := extractOutboundList(cfg)
+	if len(obs) != 3 {
+		t.Fatalf("expected 3 outbounds (in-place rename, no duplicate), got %d: %#v", len(obs), obs)
+	}
+	if obs[2]["tag"] != "New-Res" || obs[2]["server"] != "res2.example.com" {
+		t.Fatalf("expected index 2 renamed in-place to New-Res, got %#v", obs[2])
+	}
+	ms := m.LoadMeta()
+	if ms.Ports["New-Res"] != 20045 || ms.Ports["Old-Res"] != 0 {
+		t.Fatalf("expected port 20045 migrated from Old-Res to New-Res, got %#v", ms.Ports)
+	}
+	_, rules, _, _ := m.ExtractSummary()
+	foundMigrated := false
+	for _, r := range rules {
+		if r.Outbound == "New-Res" {
+			foundMigrated = true
+		}
+		if r.Outbound == "Old-Res" {
+			t.Fatalf("stale rule still referencing Old-Res: %+v", r)
+		}
+	}
+	if !foundMigrated {
+		t.Fatalf("expected device rule migrated to New-Res, got %+v", rules)
+	}
+}

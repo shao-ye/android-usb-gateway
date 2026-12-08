@@ -375,6 +375,111 @@ func (m *Manager) UpsertOutbounds(newObs []map[string]any, replace bool) error {
 	return m.UpsertNodesEx(nodes, nil, replace, false)
 }
 
+// SaveOutbound creates or edits a single outbound JSON. When replace is true and oldTag is set,
+// it updates the existing outbound in-place (even if "tag" was renamed) and migrates all references
+// (multi-port mapping, probe cache, proxy groups, route rules, MAC bindings, and chained detours)
+// instead of duplicating a second node.
+func (m *Manager) SaveOutbound(ob map[string]any, replace bool, oldTag string) error {
+	oldTag = strings.TrimSpace(oldTag)
+	if !replace || oldTag == "" {
+		return m.UpsertOutbounds([]map[string]any{ob}, replace)
+	}
+	newTag, _ := ob["tag"].(string)
+	newTag = strings.TrimSpace(newTag)
+	if newTag == "" {
+		return fmt.Errorf("节点缺少 tag")
+	}
+	ob["tag"] = newTag
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	existing := extractOutboundList(cfg)
+	normalizeVMessOutbounds([]map[string]any{ob})
+
+	oldIdx := -1
+	for i, item := range existing {
+		if t, _ := item["tag"].(string); t == oldTag {
+			oldIdx = i
+			break
+		}
+	}
+	if oldIdx < 0 {
+		return fmt.Errorf("未找到原节点: %s", oldTag)
+	}
+	if newTag != oldTag {
+		if oldTag == "direct" || oldTag == CellularOutboundTag || oldTag == "auto-select" || oldTag == "manual-select" {
+			return fmt.Errorf("内置出站 %s 不支持重命名", oldTag)
+		}
+		for i, item := range existing {
+			if i != oldIdx {
+				if t, _ := item["tag"].(string); t == newTag {
+					return fmt.Errorf("节点名称 %q 已存在，请换一个名称", newTag)
+				}
+			}
+		}
+	}
+
+	existing[oldIdx] = ob
+	if newTag != oldTag {
+		if p, ok := ms.Ports[oldTag]; ok {
+			delete(ms.Ports, oldTag)
+			ms.Ports[newTag] = p
+		}
+		if tr, ok := ms.TestResults[oldTag]; ok {
+			delete(ms.TestResults, oldTag)
+			tr.Tag = newTag
+			ms.TestResults[newTag] = tr
+		}
+		if xs, ok := ms.XrayNodes[oldTag]; ok {
+			delete(ms.XrayNodes, oldTag)
+			ms.XrayNodes[newTag] = xs
+		}
+		for i := range ms.Groups {
+			for j, mem := range ms.Groups[i].Members {
+				if mem == oldTag {
+					ms.Groups[i].Members[j] = newTag
+				}
+			}
+			if ms.Groups[i].Current == oldTag {
+				ms.Groups[i].Current = newTag
+			}
+		}
+		for i := range ms.Rules {
+			if ms.Rules[i].Outbound == oldTag {
+				ms.Rules[i].Outbound = newTag
+			}
+		}
+		for mac, b := range ms.MACBindings {
+			if b.Outbound == oldTag {
+				b.Outbound = newTag
+				ms.MACBindings[mac] = b
+			}
+		}
+		if routeMap, ok := cfg["route"].(map[string]any); ok {
+			if f, _ := routeMap["final"].(string); f == oldTag {
+				routeMap["final"] = newTag
+			}
+			for _, rm := range extractMapSlice(routeMap["rules"]) {
+				if rOb, _ := rm["outbound"].(string); rOb == oldTag {
+					rm["outbound"] = newTag
+				}
+			}
+		}
+		for _, item := range existing {
+			if d, _ := item["detour"].(string); strings.TrimSpace(d) == oldTag {
+				item["detour"] = newTag
+			}
+		}
+	}
+	cfg["outbounds"] = existing
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
 // UpsertNodesEx adds or updates sing-box / xray-xhttp nodes with optional explicit ports or auto-port allocation.
 func (m *Manager) UpsertNodesEx(newNodes []uri.ParsedNode, reqPorts []int, replace bool, autoPort bool) error {
 	m.mu.Lock()

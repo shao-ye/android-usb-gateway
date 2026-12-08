@@ -1,5 +1,6 @@
 let state = { status: null, outbounds: [], rules: [], groups: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1' };
 let editingReplace = false;
+let editingOldTag = '';
 let editingGroupOldTag = '';
 
 document.querySelectorAll('#tabs .tab').forEach(btn => {
@@ -707,11 +708,11 @@ function renderNodes() {
     const curDetour = (o.detour || '').trim();
     const detourHtml = !allowDetour
       ? (xinfo ? `<span class="hint" title="${escapeHtml(t('nodes.detour_xray_tip'))}">${escapeHtml(t('nodes.detour_relay_only'))}</span>` : '<span class="hint">-</span>')
-      : `<select style="width:144px" onchange="saveNodeDetour('${escapeHtml(o.tag)}', this.value)">${detourOptions(o.tag, curDetour)}</select>${curDetour ? `<span class="sub-meta" style="color:var(--accent)">⛓ ${escapeHtml(t('nodes.detour_via', { via: curDetour }))}</span>` : ''}`;
+      : `<select style="width:126px" onchange="saveNodeDetour('${escapeHtml(o.tag)}', this.value)">${detourOptions(o.tag, curDetour)}</select>${curDetour ? `<span class="sub-meta" style="color:var(--accent)">⛓ ${escapeHtml(t('nodes.detour_via', { via: curDetour }))}</span>` : ''}`;
     const port = state.ports[o.tag] || 0;
     const portHtml = !allowPort ? '<span class="hint">-</span>' : `
       <div style="display:flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap">
-        <input id="node-port-${idx}" type="number" min="0" max="65535" value="${port > 0 ? port : ''}" placeholder="${escapeHtml(t('nodes.port_ph'))}" style="width:76px" />
+        <input id="node-port-${idx}" type="number" min="0" max="65535" value="${port > 0 ? port : ''}" placeholder="${escapeHtml(t('nodes.port_ph'))}" style="width:64px" />
         <button class="btn secondary sm" onclick="saveNodePort('${escapeHtml(o.tag)}', ${idx})">${escapeHtml(t('nodes.set_port'))}</button>
         ${port > 0 ? `<button class="btn secondary sm" onclick="copyAddr('${hostIP}:${port}')">${escapeHtml(t('nodes.copy_port', { port }))}</button>` : ''}
       </div>
@@ -1025,6 +1026,7 @@ async function submitImport() {
 
 function openNodeEditor(idx) {
   editingReplace = idx !== null;
+  editingOldTag = editingReplace && state.outbounds[idx] ? (state.outbounds[idx].tag || '') : '';
   document.getElementById('nodeModalTitle').textContent = editingReplace ? t('nodes.json_edit_title') : t('nodes.json_new_title');
   const obj = editingReplace ? state.outbounds[idx] : {
     type: 'vless', tag: 'New-Node', server: '1.2.3.4', server_port: 443, uuid: ''
@@ -1040,7 +1042,7 @@ async function submitNodeJson() {
       await api('/api/nodes/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ outbound, replace: editingReplace })
+        body: JSON.stringify({ outbound, replace: editingReplace, old_tag: editingOldTag })
       });
       closeModals();
       await refreshAll();

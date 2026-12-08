@@ -238,6 +238,12 @@ tr.rule-disabled { opacity: 0.48; }
 .ellipsis-tag { max-width: 190px; }
 .ellipsis-addr { max-width: 210px; }
 .ellipsis-probe { max-width: 210px; }
+#tab-nodes table { min-width: 0; }
+#tab-nodes th, #tab-nodes td { padding: 8px 6px; }
+#tab-nodes .ellipsis-tag { max-width: 145px; }
+#tab-nodes .ellipsis-addr { max-width: 165px; }
+#tab-nodes .ellipsis-probe { max-width: 168px; }
+#tab-nodes .actions-nowrap { gap: 4px; }
 .actions-nowrap {
   display: flex;
   gap: 6px;

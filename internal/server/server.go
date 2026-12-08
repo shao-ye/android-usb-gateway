@@ -463,6 +463,7 @@ func (s *Server) handleSaveNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Outbound map[string]any `json:"outbound"`
 		Replace  bool           `json:"replace"`
+		OldTag   string         `json:"old_tag"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -472,7 +473,7 @@ func (s *Server) handleSaveNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "节点数据为空")
 		return
 	}
-	if err := s.Mgr.UpsertOutbounds([]map[string]any{req.Outbound}, req.Replace); err != nil {
+	if err := s.Mgr.SaveOutbound(req.Outbound, req.Replace, req.OldTag); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
