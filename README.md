@@ -97,9 +97,9 @@
 > 2. **未开机提前预配 & 备注管理**：点击 **「+ 手动分配 IP」** 可为尚未启动的虚拟机提前绑定好出口与备注，开机即生效；列表实时展示每台设备的在线状态、MAC 地址与活跃连接数。
 > 3. **手机本机独立分流**：第一行「本机」可直接切换手机自身桌面应用的出口（`direct` 或任意节点/代理组），与 USB 下挂的电脑、虚拟机完全互不影响。
 
-#### 节点管理与多端口映射（SOCKS5 / HTTP 独立端口 + 延迟测速）
+#### 节点管理、订阅同步与多端口映射（链式代理 + GeoIP 归属测速 + 折叠订阅组）
 
-![节点管理与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-v141.png)
+![节点管理、订阅同步与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-v163.png)
 
 > **多端口独立出口用法**：
 > 1. 点击右上角 **「自动分配端口 (20001+)」** 批量生成，或在单行输入端口后点 **「设端口」**（支持普通节点、智能代理组与 `direct`）。
@@ -372,9 +372,9 @@ npx wrangler deploy
 > 2. **Pre-Provision Offline VMs & Live Monitoring**: Click **"+ Assign IP Manually"** to pre-bind egresses and labels for VMs before they even boot; view live online state, MAC addresses, and active connection counts per IP.
 > 3. **Independent Phone Local Routing**: The top **"Local Phone"** row switches the phone's own user apps (`direct` or any node/group) completely independently from USB-attached PCs and VMs.
 
-#### Nodes & Multi-Port Egress (SOCKS5 / HTTP Mixed Ports + Latency Probe)
+#### Nodes, Subscriptions & Multi-Port Egress (Chained Relay + GeoIP Probe + Collapsible Subscriptions)
 
-![Nodes & Multi-Port Egress](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-en-v141.png)
+![Nodes, Subscriptions & Multi-Port Egress](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-en-v163.png)
 
 > **How to Use Multi-Port Egress**:
 > 1. Click **"Auto-Assign Ports (20001+)"** for batch assignment or type a custom port and click **"Set"** (works for single nodes, Smart Proxy Groups, and `direct`).
