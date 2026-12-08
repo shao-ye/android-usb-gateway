@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -512,9 +513,12 @@ func (m *Manager) RecordSubscriptionError(subID, errMsg string) {
 }
 
 // FetchURLViaOutbound downloads a subscription URL either directly or routed through an existing outbound/group.
-func (m *Manager) FetchURLViaOutbound(proxyTag, rawURL string) ([]byte, http.Header, error) {
+func (m *Manager) FetchURLViaOutbound(proxyTag, rawURL string, tlsCfg *tls.Config) ([]byte, http.Header, error) {
 	proxyTag = strings.TrimSpace(proxyTag)
 	doHTTP := func(transport *http.Transport) ([]byte, http.Header, error) {
+		if tlsCfg != nil {
+			transport.TLSClientConfig = tlsCfg
+		}
 		client := &http.Client{
 			Timeout:   25 * time.Second,
 			Transport: transport,

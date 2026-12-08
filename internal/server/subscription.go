@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"s8-panel/internal/config"
+	"s8-panel/internal/syncer"
 	"s8-panel/internal/uri"
 )
 
@@ -144,7 +145,7 @@ func (s *Server) updateSubscriptionByID(id string) (config.SubscriptionSyncResul
 		return empty, fmt.Errorf("未找到订阅: %s", id)
 	}
 
-	body, hdr, err := s.Mgr.FetchURLViaOutbound(target.ProxyTag, target.URL)
+	body, hdr, err := s.Mgr.FetchURLViaOutbound(target.ProxyTag, target.URL, syncer.TLSConfig())
 	if err != nil {
 		s.Mgr.RecordSubscriptionError(target.ID, err.Error())
 		return empty, fmt.Errorf("拉取订阅失败: %w", err)

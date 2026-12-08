@@ -731,10 +731,10 @@ function renderSubscriptions() {
       : `<span class="badge ok">${escapeHtml(s.last_updated ? t('sub.synced_ok') : t('sub.never_synced'))}</span><span class="sub-meta">${escapeHtml(s.last_updated || '')}</span>`;
     return `
       <tr>
-        <td><b>${escapeHtml(s.name)}</b><span class="sub-meta ellipsis ellipsis-tag" title="${escapeHtml(s.url)}">${escapeHtml(s.url)}</span></td>
+        <td><b>${escapeHtml(s.name)}</b><span class="sub-meta ellipsis ellipsis-tag" style="display:block" title="${escapeHtml(s.url)}">${escapeHtml(s.url)}</span></td>
         <td><span class="badge info">${escapeHtml(fmtLabel)}</span><span class="sub-meta">${escapeHtml(t('sub.node_cnt', { n: s.node_count || 0 }))}${s.tag_prefix ? ` · ${escapeHtml(s.tag_prefix)}*` : ''}</span></td>
         <td>${formatSubUsage(s.userinfo)}</td>
-        <td><span class="sub-meta" style="margin-top:0;color:var(--text)">${escapeHtml(opts.join(' · '))}</span>${filterBits.length ? `<span class="sub-meta ellipsis ellipsis-addr" title="${escapeHtml(filterBits.join(' | '))}">${escapeHtml(filterBits.join(' · '))}</span>` : ''}</td>
+        <td><span class="sub-meta" style="margin-top:0;color:var(--text)">${escapeHtml(opts.join(' · '))}</span>${filterBits.length ? `<span class="sub-meta ellipsis ellipsis-addr" style="display:block" title="${escapeHtml(filterBits.join(' | '))}">${escapeHtml(filterBits.join(' · '))}</span>` : ''}</td>
         <td>${statusHtml}</td>
         <td class="actions-nowrap">
           <button class="btn sm" onclick="updateSubscription('${escapeHtml(s.id)}', '${escapeHtml(s.name)}')">${escapeHtml(t('sub.update_btn'))}</button>
@@ -798,11 +798,18 @@ async function submitSubModal() {
     };
     const sync_now = document.getElementById('subSyncNowChk').checked;
     const res = await withLoading(sync_now ? t('sub.sync_loading', { name: subscription.name || 'Subscription' }) : t('sub.save_loading'), async () => {
-      const r = await api('/api/subscriptions/save', {
+      const resp = await fetch('/api/subscriptions/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subscription, sync_now })
       });
+      const r = await resp.json();
+      if (r && r.subscription && r.subscription.id) {
+        editingSubId = r.subscription.id;
+      }
+      if (!resp.ok || !r.ok) {
+        throw new Error((r && r.error) || ('HTTP ' + resp.status));
+      }
       closeModals();
       await refreshAll();
       return r;
