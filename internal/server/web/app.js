@@ -1155,7 +1155,7 @@ function renderNodes() {
     `;
   };
 
-  const manualRows = [];
+  const manualItems = [];
   const subBuckets = new Map();
   state.outbounds.forEach((o, idx) => {
     const sid = subByTag.get(o.tag);
@@ -1163,9 +1163,17 @@ function renderNodes() {
       if (!subBuckets.has(sid)) subBuckets.set(sid, []);
       subBuckets.get(sid).push({ o, idx });
     } else {
-      manualRows.push(renderNodeRow(o, idx, false, false));
+      manualItems.push({ o, idx });
     }
   });
+  const nodeSortRank = (o) => {
+    if (o.tag === 'direct') return 0;
+    if (o.tag === 'cellular-direct') return 1;
+    if (o.type === 'selector' || o.type === 'urltest') return 2;
+    return 3;
+  };
+  manualItems.sort((a, b) => (nodeSortRank(a.o) - nodeSortRank(b.o)) || (a.idx - b.idx));
+  const manualRows = manualItems.map(it => renderNodeRow(it.o, it.idx, false, false));
 
   const subSectionRows = [];
   const fmtMap = { 'singbox-json': 'sing-box JSON', 'base64-uri': 'Base64 URI', 'uri-list': 'URI List', 'clash-yaml': 'Clash YAML' };
