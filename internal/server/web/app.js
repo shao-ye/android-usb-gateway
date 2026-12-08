@@ -668,12 +668,7 @@ const REGION_NAMES_ZH = {
 };
 
 function regionLabel(cc) {
-  const s = (cc || '').trim().toUpperCase();
-  if (!s) return '';
-  if (typeof I18N !== 'undefined' && I18N.getLang && I18N.getLang() === 'en') {
-    return s;
-  }
-  return REGION_NAMES_ZH[s] ? `${s} ${REGION_NAMES_ZH[s]}` : s;
+  return (cc || '').trim().toUpperCase();
 }
 
 function countryFlag(cc) {
@@ -691,10 +686,9 @@ function renderProbeHtml(res) {
     const cc = (res.country_code || '').trim().toUpperCase();
     const seen = Array.isArray(res.seen_countries) && res.seen_countries.length ? res.seen_countries : (cc ? [cc] : []);
     const isUnstable = !!res.unstable_region;
-    const regLbl = regionLabel(cc);
     const mainTxt = isUnstable
       ? `⚠ ${t('nodes.probe_unstable', { ccs: seen.join('/') })} · ${res.latency_ms} ms`
-      : (cc ? `${regLbl} · ${res.latency_ms} ms` : `${res.latency_ms} ms · ${res.exit_ip}`);
+      : (cc ? `${res.latency_ms} ms` : `${res.latency_ms} ms · ${res.exit_ip}`);
     const tipParts = [`${res.latency_ms} ms`];
     if (res.exit_ip) tipParts.push(res.exit_ip);
     if (isUnstable) tipParts.push(t('nodes.probe_unstable', { ccs: seen.join('/') }));
