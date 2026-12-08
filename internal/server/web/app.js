@@ -2559,6 +2559,146 @@ async function deleteAdminInvite(code) {
   } catch (e) { toast(e.message, true); }
 }
 
+function extractLangReleaseNotes(raw, lang) {
+  const text = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  const lines = text.split('\n');
+  const preamble = [];
+  const sections = { zh: [], en: [] };
+  const footer = [];
+  let curLang = null;
+  let curLevel = 0;
+  let seenLangHeading = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^\*\*Full Changelog\*\*\s*:/i.test(trimmed)) {
+      footer.push(trimmed);
+      continue;
+    }
+    const hm = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (hm) {
+      const level = hm[1].length;
+      const title = hm[2].trim();
+      if (/^(简体中文|繁體中文|中文|chinese(\b|$))/i.test(title)) {
+        curLang = 'zh';
+        curLevel = level;
+        seenLangHeading = true;
+        continue;
+      }
+      if (/^(english(\b|$)|英文)/i.test(title)) {
+        curLang = 'en';
+        curLevel = level;
+        seenLangHeading = true;
+        continue;
+      }
+      if (curLang && level <= curLevel) {
+        curLang = null;
+      }
+    }
+    if (curLang) {
+      sections[curLang].push(line);
+    } else if (!seenLangHeading) {
+      preamble.push(line);
+    } else {
+      footer.push(line);
+    }
+  }
+
+  const target = lang === 'en' ? 'en' : 'zh';
+  const hasBoth = sections.zh.some(l => l.trim()) && sections.en.some(l => l.trim());
+  if (!hasBoth) return text;
+
+  const out = [];
+  for (const line of preamble) {
+    if (target === 'zh') {
+      out.push(line.replace(/^(#{1,6}\s+)What's Changed\b/i, '$1更新说明'));
+    } else {
+      out.push(line);
+    }
+  }
+  out.push(...sections[target]);
+  if (footer.length) {
+    out.push('');
+    for (const line of footer) {
+      if (target === 'zh') {
+        out.push(line.replace(/^\*\*Full Changelog\*\*\s*:\s*/i, '**完整变更对比**：'));
+      } else {
+        out.push(line);
+      }
+    }
+  }
+  return out.join('\n').trim();
+}
+
+function renderReleaseNotesMarkdown(md) {
+  const fmtInline = (raw) => {
+    const codes = [];
+    const withCodeSlots = String(raw || '').replace(/`([^`]+)`/g, (_, c) => {
+      const idx = codes.push(`<code>${escapeHtml(c)}</code>`) - 1;
+      return `\u0000CODE${idx}\u0000`;
+    });
+    let s = escapeHtml(withCodeSlots);
+    const links = [];
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, href) => {
+      const idx = links.push(`<a href="${href}" target="_blank" rel="noopener">${label}</a>`) - 1;
+      return `\u0000LINK${idx}\u0000`;
+    });
+    s = s.replace(/(https?:\/\/[^\s<]+)/g, (href) => {
+      const clean = href.replace(/[.,;:!?)]+$/, '');
+      const trail = href.slice(clean.length);
+      const idx = links.push(`<a href="${clean}" target="_blank" rel="noopener">${clean}</a>`) - 1;
+      return `\u0000LINK${idx}\u0000${trail}`;
+    });
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\u0000LINK(\d+)\u0000/g, (_, i) => links[Number(i)]);
+    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codes[Number(i)]);
+    return s;
+  };
+
+  const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+  const html = [];
+  let inList = false;
+  const closeList = () => {
+    if (inList) {
+      html.push('</ul>');
+      inList = false;
+    }
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      closeList();
+      continue;
+    }
+    if (/^-{3,}$/.test(line)) {
+      closeList();
+      html.push('<hr class="rn-hr" />');
+      continue;
+    }
+    const hm = line.match(/^(#{1,6})\s+(.+)$/);
+    if (hm) {
+      closeList();
+      const cls = hm[1].length <= 2 ? 'rn-h2' : 'rn-h3';
+      html.push(`<div class="${cls}">${fmtInline(hm[2])}</div>`);
+      continue;
+    }
+    const lm = line.match(/^[-*]\s+(.+)$/);
+    if (lm) {
+      if (!inList) {
+        html.push('<ul class="rn-list">');
+        inList = true;
+      }
+      html.push(`<li>${fmtInline(lm[1])}</li>`);
+      continue;
+    }
+    closeList();
+    html.push(`<p class="rn-p">${fmtInline(line)}</p>`);
+  }
+  closeList();
+  return html.join('');
+}
+
 let lastUpdateInfo = null;
 
 function renderUpdateInfo(u) {
@@ -2594,7 +2734,9 @@ function renderUpdateInfo(u) {
   }
   if (notesBox) {
     if (u.release_notes) {
-      notesBox.textContent = u.release_notes;
+      const lang = typeof getLang === 'function' ? getLang() : 'zh';
+      const localized = extractLangReleaseNotes(u.release_notes, lang);
+      notesBox.innerHTML = renderReleaseNotesMarkdown(localized);
       notesBox.classList.remove('hidden');
     } else {
       notesBox.classList.add('hidden');
