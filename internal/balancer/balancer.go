@@ -45,12 +45,14 @@ type MemberMetrics struct {
 	LastOK         bool    `json:"last_ok"`
 	LastError      string  `json:"last_error,omitempty"`
 	SampleCount    int     `json:"sample_count"`
-	CountryCode    string  `json:"country_code,omitempty"`
-	Country        string  `json:"country,omitempty"`
-	City           string  `json:"city,omitempty"`
-	ExitIP         string  `json:"exit_ip,omitempty"`
-	Org            string  `json:"org,omitempty"`
-	RegionMismatch bool    `json:"region_mismatch,omitempty"`
+	CountryCode    string   `json:"country_code,omitempty"`
+	Country        string   `json:"country,omitempty"`
+	City           string   `json:"city,omitempty"`
+	ExitIP         string   `json:"exit_ip,omitempty"`
+	Org            string   `json:"org,omitempty"`
+	SeenCountries  []string `json:"seen_countries,omitempty"`
+	UnstableRegion bool     `json:"unstable_region,omitempty"`
+	RegionMismatch bool     `json:"region_mismatch,omitempty"`
 }
 
 func applyMemberGeo(mm *MemberMetrics, lockedRegion string, testResults map[string]config.TestResult) {
@@ -66,8 +68,12 @@ func applyMemberGeo(mm *MemberMetrics, lockedRegion string, testResults map[stri
 	mm.Country = tr.Country
 	mm.City = tr.City
 	mm.Org = tr.Org
-	if lockedRegion != "" && mm.CountryCode != "" && !strings.EqualFold(mm.CountryCode, lockedRegion) {
-		mm.RegionMismatch = true
+	mm.SeenCountries = append([]string(nil), tr.SeenCountries...)
+	mm.UnstableRegion = tr.UnstableRegion
+	if lockedRegion != "" {
+		if tr.UnstableRegion || (mm.CountryCode != "" && !strings.EqualFold(mm.CountryCode, lockedRegion)) {
+			mm.RegionMismatch = true
+		}
 	}
 }
 

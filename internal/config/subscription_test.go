@@ -278,3 +278,98 @@ func TestRegionAutoGroupingCacheInvalidationAndDriftEviction(t *testing.T) {
 		t.Fatalf("expected GLaDOS-SG created with Fast-B1-1, got %+v", gSG)
 	}
 }
+
+func TestUnstableRotatingNodeAutoIsolationAndSelectedRegions(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	metaPath := filepath.Join(dir, "meta.json")
+	raw := `{
+  "inbounds": [{"type": "tproxy", "tag": "s8-tproxy", "listen": "0.0.0.0", "listen_port": 12345}],
+  "outbounds": [
+    {"type": "direct", "tag": "direct"}
+  ],
+  "route": {"final": "direct", "rules": []}
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{ConfigPath: cfgPath, MetaPath: metaPath}
+
+	sub, err := m.SaveSubscription(SubscriptionSpec{
+		Name:      "GLaDOS",
+		URL:       "https://update.glados-config.com/singbox/1/2",
+		GroupTag:  "GLaDOS",
+		GroupMode: "region",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	parsed, fmtName, _ := uri.ParseSubscription(`{
+  "outbounds": [
+    {"type": "anytls", "tag": "Balancer-B1-5", "server": "b5.example.com", "server_port": 443, "password": "p1"},
+    {"type": "anytls", "tag": "US-Dead-1", "server": "dead.example.com", "server_port": 443, "password": "p2"},
+    {"type": "anytls", "tag": "TLS-S1-1", "server": "us1.example.com", "server_port": 443, "password": "p3"},
+    {"type": "anytls", "tag": "JP-Fixed-01", "server": "jp1.example.com", "server_port": 443, "password": "p4"},
+    {"type": "anytls", "tag": "TW-Fixed-01", "server": "tw1.example.com", "server_port": 443, "password": "p5"}
+  ]
+}`)
+	if _, err := m.SyncSubscriptionNodes(sub.ID, parsed, fmtName, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Balancer-B1-5 returning PL first, then TW via group probe observation -> auto-flagged UnstableRegion!
+	m.SaveTestResult(TestResult{Tag: "Balancer-B1-5", OK: true, CountryCode: "PL", ExitIP: "217.30.11.125", TestedAt: "12-08 04:33:21"})
+	merged, ok := m.RecordMemberGeoObservation("Balancer-B1-5", TestResult{OK: true, CountryCode: "TW", ExitIP: "60.249.35.39", TestedAt: "12-08 04:40:16"})
+	if !ok || !merged.UnstableRegion || len(merged.SeenCountries) != 2 {
+		t.Fatalf("expected Balancer-B1-5 flagged UnstableRegion with [PL TW], got %+v", merged)
+	}
+	// Simulate US-Dead-1 failing probe, while TLS-S1-1 (US), JP-Fixed-01 (JP), TW-Fixed-01 (TW) succeed
+	m.SaveTestResult(TestResult{Tag: "US-Dead-1", OK: false, Error: "timeout", TestedAt: "12-08 04:33:30"})
+	m.SaveTestResult(TestResult{Tag: "TLS-S1-1", OK: true, CountryCode: "US", ExitIP: "95.174.71.5", TestedAt: "12-08 04:34:31"})
+	m.SaveTestResult(TestResult{Tag: "JP-Fixed-01", OK: true, CountryCode: "JP", ExitIP: "203.190.1.133", TestedAt: "12-08 04:34:28"})
+	m.SaveTestResult(TestResult{Tag: "TW-Fixed-01", OK: true, CountryCode: "TW", ExitIP: "60.249.35.39", TestedAt: "12-08 04:34:28"})
+
+	if _, _, err := m.ReconcileRegionGroups(); err != nil {
+		t.Fatal(err)
+	}
+	findGroup := func(tag string) *ProxyGroupSpec {
+		ms := m.LoadMeta()
+		for i := range ms.Groups {
+			if ms.Groups[i].Tag == tag {
+				g := ms.Groups[i]
+				return &g
+			}
+		}
+		return nil
+	}
+	// Balancer-B1-5 must NOT appear in GLaDOS-PL or GLaDOS-TW!
+	if gPL := findGroup("GLaDOS-PL"); gPL != nil {
+		t.Fatalf("expected no GLaDOS-PL for unstable Balancer-B1-5, got %+v", gPL)
+	}
+	gTW := findGroup("GLaDOS-TW")
+	if gTW == nil || len(gTW.Members) != 1 || gTW.Members[0] != "TW-Fixed-01" {
+		t.Fatalf("expected GLaDOS-TW with only TW-Fixed-01 (excluding unstable Balancer-B1-5), got %+v", gTW)
+	}
+	// US-Dead-1 (tested failed) must NOT pollute GLaDOS-US!
+	gUS := findGroup("GLaDOS-US")
+	if gUS == nil || len(gUS.Members) != 1 || gUS.Members[0] != "TLS-S1-1" {
+		t.Fatalf("expected GLaDOS-US with only healthy TLS-S1-1 (excluding failed US-Dead-1), got %+v", gUS)
+	}
+
+	// Now user explicitly selects ONLY US and JP in subscription settings -> GLaDOS-TW must be cleaned up!
+	sub.SelectedRegions = []string{"us", "jp"}
+	if _, err := m.SaveSubscription(sub); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.ReconcileRegionGroups(); err != nil {
+		t.Fatal(err)
+	}
+	if gTW2 := findGroup("GLaDOS-TW"); gTW2 != nil {
+		t.Fatalf("expected unselected GLaDOS-TW removed, still found %+v", gTW2)
+	}
+	if findGroup("GLaDOS-US") == nil || findGroup("GLaDOS-JP") == nil {
+		t.Fatalf("expected selected GLaDOS-US and GLaDOS-JP retained")
+	}
+}

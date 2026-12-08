@@ -453,7 +453,7 @@
         <div class="form-row"><label data-i18n="sub.group_label">自动同步至智能代理组 / 前缀（可选）</label><input id="subGroupInput" data-i18n-placeholder="sub.group_ph" placeholder="例如 GLaDOS" /></div>
         <div class="form-row">
           <label data-i18n="sub.gmode_label">代理组分组模式</label>
-          <select id="subGroupModeSelect">
+          <select id="subGroupModeSelect" onchange="onSubGroupModeChange()">
             <option value="region" data-i18n="sub.gmode_region">按真实地区自动拆组并锁区（推荐，如 GLaDOS-US/JP）</option>
             <option value="single" data-i18n="sub.gmode_single">全部合并为单个代理组</option>
           </select>
@@ -461,7 +461,19 @@
         <div class="form-row"><label data-i18n="sub.inc_label">仅保留包含关键词（逗号分隔，可选）</label><input id="subIncludeInput" data-i18n-placeholder="sub.inc_ph" placeholder="例如 US, JP, SG" /></div>
         <div class="form-row"><label data-i18n="sub.exc_label">排除关键词（逗号分隔，可选）</label><input id="subExcludeInput" data-i18n-placeholder="sub.exc_ph" placeholder="例如 X5, 到期, 剩余" /></div>
       </div>
-      <div class="form-row" style="margin-top:4px"><label data-i18n="sub.detour_label">统一前置代理（可选，链式代理）</label><select id="subDetourSelect"></select></div>
+      <div id="subRegionPickerWrap" class="form-row" style="margin-top:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+          <label style="margin:0" data-i18n="sub.regions_label">已识别地区（勾选要生成锁区代理组的地区，不勾选则忽略）</label>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn secondary sm" onclick="subSelectRegionsMode('stable')" data-i18n="sub.regions_sel_stable">全选稳定地区</button>
+            <button type="button" class="btn secondary sm" onclick="subSelectRegionsMode('clear')" data-i18n="sub.regions_sel_auto">不限地区(自动)</button>
+          </div>
+        </div>
+        <div id="subRegionsBox" class="member-grid"></div>
+        <label class="chk" style="margin-top:8px"><input type="checkbox" id="subExcludeUnstableChk" checked /> <span data-i18n="sub.exclude_unstable_chk">自动隔离跨国动态池节点（多次探测归属不同国家时，禁止进入任何锁区组）</span></label>
+        <div id="subUnstableHint" class="hint hidden" style="margin:6px 0 0;color:var(--warn)"></div>
+      </div>
+      <div class="form-row" style="margin-top:8px"><label data-i18n="sub.detour_label">统一前置代理（可选，链式代理）</label><select id="subDetourSelect"></select></div>
       <label class="chk"><input type="checkbox" id="subAutoPortChk" /> <span data-i18n="sub.autoport_chk">自动为订阅节点分配独立端口（20001 起）</span></label>
       <label class="chk"><input type="checkbox" id="subSyncNowChk" checked /> <span data-i18n="sub.syncnow_chk">保存后立即拉取并应用节点</span></label>
       <div class="modal-foot">

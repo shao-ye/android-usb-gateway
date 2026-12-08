@@ -31,10 +31,12 @@ type SubscriptionSpec struct {
 	ExcludeFilter string                 `json:"exclude_filter,omitempty"`  // comma/pipe separated keywords to drop
 	Detour        string                 `json:"detour,omitempty"`          // optional chained relay for imported nodes
 	AutoPort      bool                   `json:"auto_port,omitempty"`       // auto allocate 20001+ mixed ports
-	GroupTag      string                 `json:"group_tag,omitempty"`       // optional Smart Proxy Group (or prefix in "region" mode)
-	GroupMode     string                 `json:"group_mode,omitempty"`      // "" / "single" = one group; "region" = split into <GroupTag>-<CC> with LockedRegion
-	ManagedGroups []string               `json:"managed_groups,omitempty"`  // auto-managed region group tags owned by this subscription
-	AutoUpdateMin int                    `json:"auto_update_min,omitempty"` // 0 = manual only
+	GroupTag        string                 `json:"group_tag,omitempty"`        // optional Smart Proxy Group (or prefix in "region" mode)
+	GroupMode       string                 `json:"group_mode,omitempty"`       // "" / "single" = one group; "region" = split into <GroupTag>-<CC> with LockedRegion
+	SelectedRegions []string               `json:"selected_regions,omitempty"` // optional ISO-2 allowlist in "region" mode; empty = all stable detected regions
+	ExcludeUnstable *bool                  `json:"exclude_unstable,omitempty"` // default true: auto-isolate dynamic multi-country rotating nodes from region groups
+	ManagedGroups   []string               `json:"managed_groups,omitempty"`   // auto-managed region group tags owned by this subscription
+	AutoUpdateMin   int                    `json:"auto_update_min,omitempty"`  // 0 = manual only
 	Enabled       bool                   `json:"enabled"`
 	Format        string                 `json:"format,omitempty"`
 	NodeTags      []string               `json:"node_tags,omitempty"`
@@ -57,6 +59,10 @@ type SubscriptionSyncResult struct {
 	NodeCount    int              `json:"node_count"`
 	NeedsProbe   []string         `json:"needs_probe,omitempty"`
 	Warnings     []string         `json:"warnings,omitempty"`
+}
+
+func (s SubscriptionSpec) IsExcludeUnstable() bool {
+	return s.ExcludeUnstable == nil || *s.ExcludeUnstable
 }
 
 func newSubID() string {
@@ -85,6 +91,10 @@ func (m *Manager) SaveSubscription(spec SubscriptionSpec) (SubscriptionSpec, err
 	spec.GroupMode = strings.ToLower(strings.TrimSpace(spec.GroupMode))
 	if spec.GroupMode != "region" && spec.GroupMode != "single" {
 		spec.GroupMode = ""
+	}
+	spec.SelectedRegions = mergeSeenCountries(spec.SelectedRegions)
+	if spec.ExcludeUnstable == nil {
+		spec.ExcludeUnstable = boolPtr(true)
 	}
 	if spec.Name == "" {
 		return spec, fmt.Errorf("订阅名称不能为空")
@@ -756,24 +766,49 @@ func reconcileRegionGroupsUnlocked(cfg map[string]any, ms *MetaStore) (updatedGr
 		if sub.GroupMode != "region" || prefix == "" {
 			continue
 		}
-		buckets := map[string][]string{}
+		excludeUnstable := sub.IsExcludeUnstable()
+		selectedSet := map[string]bool{}
+		for _, rawCC := range sub.SelectedRegions {
+			cc := strings.ToUpper(strings.TrimSpace(rawCC))
+			if len(cc) == 2 {
+				selectedSet[cc] = true
+			}
+		}
+		verifiedBuckets := map[string][]string{}
+		inferredBuckets := map[string][]string{}
+		allCCs := map[string]bool{}
 		for _, tag := range sub.NodeTags {
 			if !validNode[tag] {
 				continue
 			}
 			var trPtr *TestResult
 			if tr, ok := ms.TestResults[tag]; ok {
+				if excludeUnstable && tr.UnstableRegion {
+					continue
+				}
+				// Do not include nodes already probed as unreachable via name-only fallback
+				if !tr.OK && tr.TestedAt != "" {
+					continue
+				}
 				tc := tr
 				trPtr = &tc
 			}
-			cc, _ := InferNodeRegion(tag, trPtr)
+			cc, verified := InferNodeRegion(tag, trPtr)
 			if cc == "" {
 				continue
 			}
-			buckets[cc] = append(buckets[cc], tag)
+			if len(selectedSet) > 0 && !selectedSet[cc] {
+				continue
+			}
+			allCCs[cc] = true
+			if verified {
+				verifiedBuckets[cc] = append(verifiedBuckets[cc], tag)
+			} else {
+				inferredBuckets[cc] = append(inferredBuckets[cc], tag)
+			}
 		}
-		ccs := make([]string, 0, len(buckets))
-		for cc := range buckets {
+		ccs := make([]string, 0, len(allCCs))
+		for cc := range allCCs {
 			ccs = append(ccs, cc)
 		}
 		sort.Strings(ccs)
@@ -785,7 +820,11 @@ func reconcileRegionGroupsUnlocked(cfg map[string]any, ms *MetaStore) (updatedGr
 			if nonGroupTag[gTag] {
 				continue
 			}
-			members := buckets[cc]
+			members := append([]string(nil), verifiedBuckets[cc]...)
+			members = append(members, inferredBuckets[cc]...)
+			if len(members) == 0 {
+				continue
+			}
 			desiredSet[gTag] = true
 			nextManaged = append(nextManaged, gTag)
 
@@ -875,12 +914,19 @@ func reconcileRegionGroupsUnlocked(cfg map[string]any, ms *MetaStore) (updatedGr
 		var kept []string
 		gEvicted := false
 		for _, mem := range g.Members {
-			if tr, ok := ms.TestResults[mem]; ok && tr.OK {
-				cc := strings.ToUpper(strings.TrimSpace(tr.CountryCode))
-				if len(cc) == 2 && cc != locked {
+			if tr, ok := ms.TestResults[mem]; ok {
+				if tr.UnstableRegion {
 					evicted++
 					gEvicted = true
 					continue
+				}
+				if tr.OK {
+					cc := strings.ToUpper(strings.TrimSpace(tr.CountryCode))
+					if len(cc) == 2 && cc != locked {
+						evicted++
+						gEvicted = true
+						continue
+					}
 				}
 			}
 			kept = append(kept, mem)
@@ -928,16 +974,20 @@ func (m *Manager) ReconcileRegionGroups() (updatedGroups int, evicted int, err e
 }
 
 // HasLockedRegionMismatch reports whether tag is currently a member of any LockedRegion group
-// whose locked country differs from countryCode.
+// whose locked country differs from countryCode (or if tag has been flagged UnstableRegion).
 func (m *Manager) HasLockedRegionMismatch(tag, countryCode string) bool {
 	cc := strings.ToUpper(strings.TrimSpace(countryCode))
-	if tag == "" || len(cc) != 2 {
+	if tag == "" {
 		return false
 	}
 	ms := m.LoadMeta()
+	unstable := ms.TestResults[tag].UnstableRegion
+	if !unstable && len(cc) != 2 {
+		return false
+	}
 	for _, g := range ms.Groups {
 		locked := strings.ToUpper(strings.TrimSpace(g.LockedRegion))
-		if locked == "" || locked == cc {
+		if locked == "" || (!unstable && locked == cc) {
 			continue
 		}
 		for _, mem := range g.Members {

@@ -673,11 +673,14 @@ function renderProbeHtml(res) {
   if (res.ok) {
     const cc = (res.country_code || '').trim().toUpperCase();
     const flag = countryFlag(cc);
-    const mainTxt = cc
-      ? `${flag ? flag + ' ' : ''}${cc} · ${res.latency_ms} ms`
-      : `${res.latency_ms} ms · ${res.exit_ip}`;
+    const seen = Array.isArray(res.seen_countries) && res.seen_countries.length ? res.seen_countries : (cc ? [cc] : []);
+    const isUnstable = !!res.unstable_region;
+    const mainTxt = isUnstable
+      ? `⚠ ${t('nodes.probe_unstable', { ccs: seen.join('/') })} · ${res.latency_ms} ms`
+      : (cc ? `${flag ? flag + ' ' : ''}${cc} · ${res.latency_ms} ms` : `${res.latency_ms} ms · ${res.exit_ip}`);
     const tipParts = [`${res.latency_ms} ms`];
     if (res.exit_ip) tipParts.push(res.exit_ip);
+    if (isUnstable) tipParts.push(t('nodes.probe_unstable', { ccs: seen.join('/') }));
     if (cc) tipParts.push([res.country || cc, res.city].filter(Boolean).join(' / '));
     if (res.org) tipParts.push(res.org);
     const fullTip = tipParts.join(' · ') + tsLine;
@@ -685,7 +688,8 @@ function renderProbeHtml(res) {
       ? [res.exit_ip, res.city].filter(Boolean).join(' · ')
       : (res.tested_at || '');
     const subMeta = subTxt ? `<span class="sub-meta ellipsis ellipsis-probe" title="${escapeHtml(fullTip)}">${escapeHtml(subTxt)}</span>` : '';
-    return `<span class="badge ok ellipsis ellipsis-probe" title="${escapeHtml(fullTip)}">${escapeHtml(mainTxt)}</span>${subMeta}`;
+    const badgeCls = isUnstable ? 'warn' : 'ok';
+    return `<span class="badge ${badgeCls} ellipsis ellipsis-probe" title="${escapeHtml(fullTip)}">${escapeHtml(mainTxt)}</span>${subMeta}`;
   }
   const tsMeta = res.tested_at ? `<span class="sub-meta">${escapeHtml(res.tested_at)}</span>` : '';
   const errTxt = t('nodes.probe_fail', { err: res.error || t('nodes.probe_fail_default') });
@@ -742,8 +746,11 @@ function renderSubscriptions() {
     opts.push(s.proxy_tag ? t('sub.via_proxy', { tag: s.proxy_tag }) : t('sub.via_direct'));
     if (s.group_tag) {
       if (s.group_mode === 'region') {
+        const selRegs = Array.isArray(s.selected_regions) && s.selected_regions.length ? s.selected_regions : null;
         const mgCnt = (s.managed_groups || []).length;
-        opts.push(`→ ${s.group_tag}-* (${t('sub.gmode_region_short')}${mgCnt > 0 ? ' · ' + mgCnt : ''})`);
+        opts.push(selRegs
+          ? `→ ${s.group_tag}-[${selRegs.join(',')}]`
+          : `→ ${s.group_tag}-* (${t('sub.gmode_region_short')}${mgCnt > 0 ? ' · ' + mgCnt : ''})`);
       } else {
         opts.push(`→ ${s.group_tag}`);
       }
@@ -785,11 +792,109 @@ function subFetchProxyOptions(selected) {
   return opts.join('');
 }
 
+function inferTagRegionQuick(tag) {
+  const s = String(tag || '');
+  const tokens = s.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  const map = { US: 'US', USA: 'US', JP: 'JP', JPN: 'JP', SG: 'SG', SGP: 'SG', HK: 'HK', HKG: 'HK', TW: 'TW', TWN: 'TW', DE: 'DE', GB: 'GB', UK: 'GB', KR: 'KR', CA: 'CA', AU: 'AU', NL: 'NL', FR: 'FR', TR: 'TR', RU: 'RU', MY: 'MY', CH: 'CH', SE: 'SE', IE: 'IE', BR: 'BR', PL: 'PL' };
+  for (const tok of tokens) {
+    if (map[tok]) return map[tok];
+  }
+  const kw = [['美国', 'US'], ['日本', 'JP'], ['新加坡', 'SG'], ['香港', 'HK'], ['台湾', 'TW'], ['德国', 'DE'], ['英国', 'GB'], ['韩国', 'KR'], ['加拿大', 'CA'], ['澳洲', 'AU'], ['荷兰', 'NL'], ['法国', 'FR']];
+  for (const [k, cc] of kw) {
+    if (s.includes(k)) return cc;
+  }
+  return '';
+}
+
+function onSubGroupModeChange() {
+  const gmEl = document.getElementById('subGroupModeSelect');
+  const wrap = document.getElementById('subRegionPickerWrap');
+  if (wrap) wrap.classList.toggle('hidden', gmEl && gmEl.value !== 'region');
+}
+
+function subSelectRegionsMode(mode) {
+  document.querySelectorAll('.sub-reg-chk').forEach(el => {
+    if (mode === 'clear') {
+      el.checked = false;
+    } else if (mode === 'stable') {
+      el.checked = el.dataset.stable === '1';
+    }
+  });
+}
+
+function renderSubRegionPicker(s) {
+  const box = document.getElementById('subRegionsBox');
+  const hint = document.getElementById('subUnstableHint');
+  if (!box) return;
+  const stats = new Map();
+  const ensure = (cc) => {
+    if (!stats.has(cc)) stats.set(cc, { cc, stable: 0, unprobed: 0, unstable: 0 });
+    return stats.get(cc);
+  };
+  const unstableNodes = [];
+  for (const tag of (s.node_tags || [])) {
+    const tr = state.testResults[tag];
+    if (tr && tr.unstable_region) {
+      const seen = Array.isArray(tr.seen_countries) && tr.seen_countries.length ? tr.seen_countries : (tr.country_code ? [tr.country_code] : []);
+      unstableNodes.push(`${tag} (${seen.join('/')})`);
+      for (const sc of seen) {
+        if (sc) ensure(sc.toUpperCase()).unstable++;
+      }
+      continue;
+    }
+    if (tr && !tr.ok && tr.tested_at) {
+      continue;
+    }
+    if (tr && tr.ok && tr.country_code && tr.country_code.length === 2) {
+      ensure(tr.country_code.toUpperCase()).stable++;
+      continue;
+    }
+    const guess = inferTagRegionQuick(tag);
+    if (guess) ensure(guess).unprobed++;
+  }
+  const savedSel = Array.isArray(s.selected_regions) ? s.selected_regions.map(x => String(x).toUpperCase()) : [];
+  for (const cc of savedSel) {
+    if (cc.length === 2) ensure(cc);
+  }
+  const list = Array.from(stats.values()).sort((a, b) => (b.stable - a.stable) || (b.unprobed - a.unprobed) || a.cc.localeCompare(b.cc));
+  const hasExplicitSel = savedSel.length > 0;
+  const selSet = new Set(savedSel);
+  if (!list.length) {
+    box.innerHTML = `<span class="hint" style="grid-column:1/-1;margin:0">${escapeHtml(t('sub.regions_empty_hint'))}</span>`;
+  } else {
+    box.innerHTML = list.map(item => {
+      const hasStable = item.stable > 0 || item.unprobed > 0;
+      const checked = hasExplicitSel ? selSet.has(item.cc) : hasStable;
+      const flag = countryFlag(item.cc);
+      const bits = [];
+      if (item.stable > 0) bits.push(t('sub.region_stable_cnt', { n: item.stable }));
+      if (item.unprobed > 0) bits.push(t('sub.region_unprobed_cnt', { n: item.unprobed }));
+      if (!hasStable && item.unstable > 0) bits.push(t('sub.region_unstable_only'));
+      const badgeCls = item.stable > 0 ? 'ok' : (hasStable ? 'info' : 'warn');
+      return `
+        <label class="member-chk">
+          <input type="checkbox" class="sub-reg-chk" value="${escapeHtml(item.cc)}" data-stable="${hasStable ? '1' : '0'}" ${checked ? 'checked' : ''} />
+          <span>${escapeHtml(flag ? flag + ' ' : '')}<b>${escapeHtml(item.cc)}</b> ${bits.length ? `<span class="badge ${badgeCls}">${escapeHtml(bits.join(' · '))}</span>` : ''}</span>
+        </label>
+      `;
+    }).join('');
+  }
+  if (hint) {
+    if (unstableNodes.length) {
+      hint.textContent = t('sub.unstable_detected', { n: unstableNodes.length, list: unstableNodes.slice(0, 6).join('、') + (unstableNodes.length > 6 ? ' ...' : '') });
+      hint.classList.remove('hidden');
+    } else {
+      hint.classList.add('hidden');
+      hint.textContent = '';
+    }
+  }
+}
+
 function openSubModal(idx) {
   const isEdit = idx !== null && idx !== undefined && state.subscriptions[idx];
   const s = isEdit ? state.subscriptions[idx] : {
     id: '', name: '', url: '', proxy_tag: '', tag_prefix: '', include_filter: '', exclude_filter: '',
-    detour: '', auto_port: false, group_tag: '', group_mode: 'region', auto_update_min: 0, enabled: true
+    detour: '', auto_port: false, group_tag: '', group_mode: 'region', selected_regions: [], exclude_unstable: true, auto_update_min: 0, enabled: true
   };
   editingSubId = s.id || '';
   document.getElementById('subModalTitle').textContent = isEdit ? t('sub.modal_edit') : t('sub.modal_new');
@@ -803,14 +908,26 @@ function openSubModal(idx) {
   if (gmEl) gmEl.value = s.group_mode === 'region' ? 'region' : 'single';
   document.getElementById('subIncludeInput').value = s.include_filter || '';
   document.getElementById('subExcludeInput').value = s.exclude_filter || '';
+  const exUnstableEl = document.getElementById('subExcludeUnstableChk');
+  if (exUnstableEl) exUnstableEl.checked = s.exclude_unstable !== false;
+  renderSubRegionPicker(s);
+  onSubGroupModeChange();
   document.getElementById('subDetourSelect').innerHTML = detourOptions('', s.detour || '');
   document.getElementById('subAutoPortChk').checked = !!s.auto_port;
-  document.getElementById('subSyncNowChk').checked = true;
+  document.getElementById('subSyncNowChk').checked = !(isEdit && (s.node_count || 0) > 0);
   document.getElementById('subModal').classList.remove('hidden');
 }
 
 async function submitSubModal() {
   try {
+    const groupMode = (document.getElementById('subGroupModeSelect') || {}).value || 'single';
+    const selectedRegions = [];
+    if (groupMode === 'region') {
+      document.querySelectorAll('.sub-reg-chk:checked').forEach(el => {
+        if (el.value) selectedRegions.push(el.value.toUpperCase());
+      });
+    }
+    const exUnstableEl = document.getElementById('subExcludeUnstableChk');
     const subscription = {
       id: editingSubId,
       name: document.getElementById('subNameInput').value.trim(),
@@ -822,7 +939,9 @@ async function submitSubModal() {
       detour: document.getElementById('subDetourSelect').value || '',
       auto_port: document.getElementById('subAutoPortChk').checked,
       group_tag: document.getElementById('subGroupInput').value.trim(),
-      group_mode: (document.getElementById('subGroupModeSelect') || {}).value || 'single',
+      group_mode: groupMode,
+      selected_regions: selectedRegions,
+      exclude_unstable: exUnstableEl ? !!exUnstableEl.checked : true,
       auto_update_min: parseInt(document.getElementById('subAutoUpdateSelect').value || '0', 10) || 0,
       enabled: true
     };
@@ -847,6 +966,8 @@ async function submitSubModal() {
     if (res.sync) {
       const hint = (subscription.group_mode === 'region' && res.sync.needs_probe && res.sync.needs_probe.length) ? t('sub.sync_reconcile_hint') : '';
       toast(t('sub.sync_ok', { name: subscription.name, n: res.sync.node_count, add: res.sync.added, upd: res.sync.updated, rem: res.sync.removed }) + hint);
+    } else if (res.reconciled && ((res.reconciled.updated_groups || 0) > 0 || (res.reconciled.evicted || 0) > 0)) {
+      toast(t('sub.save_reconciled_ok', { name: subscription.name, upd: res.reconciled.updated_groups || 0, ev: res.reconciled.evicted || 0 }));
     } else {
       toast(t('sub.save_ok', { name: subscription.name }));
     }
@@ -1041,7 +1162,10 @@ function renderNodes() {
     const metaBits = [fmtMap[s.format] || s.format || t('sub.fmt_auto')];
     if (boundPorts > 0) metaBits.push(t('nodes.sub_ports_bound', { n: boundPorts }));
     if (s.group_tag) {
-      metaBits.push(s.group_mode === 'region' ? `→ ${s.group_tag}-* (${t('sub.gmode_region_short')})` : `→ ${s.group_tag}`);
+      const selRegs = Array.isArray(s.selected_regions) && s.selected_regions.length ? s.selected_regions : null;
+      metaBits.push(s.group_mode === 'region'
+        ? (selRegs ? `→ ${s.group_tag}-[${selRegs.join(',')}]` : `→ ${s.group_tag}-* (${t('sub.gmode_region_short')})`)
+        : `→ ${s.group_tag}`);
     }
     if (s.detour) metaBits.push(`⛓ ${s.detour}`);
     let testedCnt = 0, okCnt = 0, minMs = Infinity;
@@ -1244,6 +1368,9 @@ async function testNode(tag, idx) {
     state.testResults[tag] = res;
     const curCell = document.getElementById('probe-' + idx);
     if (curCell) curCell.innerHTML = renderProbeHtml(res);
+    if (res && res.ok && (res.unstable_region || (state.groups || []).some(g => g.tag === tag && g.locked_region))) {
+      refreshAll();
+    }
   } catch (e) {
     const curCell = document.getElementById('probe-' + idx);
     if (curCell) curCell.innerHTML = `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(e.message)}">${escapeHtml(e.message)}</span>`;
@@ -1653,7 +1780,10 @@ function renderGroups() {
       const mFlag = countryFlag(mCC);
       const geoTip = [m.exit_ip, m.country || mCC, m.city, m.org].filter(Boolean).join(' · ');
       let geoBadge = '';
-      if (mCC) {
+      if (m.unstable_region) {
+        const seen = Array.isArray(m.seen_countries) && m.seen_countries.length ? m.seen_countries.join('/') : mCC;
+        geoBadge = ` <span class="badge err" title="${escapeHtml(geoTip)}">⚠ ${escapeHtml(t('grp.region_unstable', { ccs: seen }))}</span>`;
+      } else if (mCC) {
         if (m.region_mismatch && lockedCC) {
           geoBadge = ` <span class="badge err" title="${escapeHtml(geoTip)}">${escapeHtml(mFlag ? mFlag + ' ' : '')}${escapeHtml(t('grp.region_mismatch', { cc: mCC, locked: lockedCC }))}</span>`;
         } else {

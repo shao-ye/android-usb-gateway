@@ -545,9 +545,35 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := s.Mgr.TestOutbound(req.Tag)
-	if res.OK && res.CountryCode != "" && s.Mgr.HasLockedRegionMismatch(res.Tag, res.CountryCode) {
-		if upd, ev, err := s.Mgr.ReconcileRegionGroups(); err == nil && ev > 0 {
-			log.Printf("[geo-lock] node %s probed as %s -> evicted %d mismatched membership(s) across %d group(s)", res.Tag, res.CountryCode, ev, upd)
+	if res.OK && res.CountryCode != "" {
+		needReconcile := res.UnstableRegion || s.Mgr.HasLockedRegionMismatch(res.Tag, res.CountryCode)
+		// If the user probed a Proxy Group directly, propagate the observed exit country back onto
+		// its currently active member so cross-country drift or rotating pools are caught immediately.
+		ms := s.Mgr.LoadMeta()
+		for _, g := range ms.Groups {
+			if g.Tag == res.Tag {
+				activeMem := g.Current
+				if s.Balancer != nil && s.Balancer.QueryNowFn != nil && s.Balancer.ClashAddr != "" {
+					qCtx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
+					if liveNow, err := s.Balancer.QueryNowFn(qCtx, g.Tag); err == nil && liveNow != "" {
+						activeMem = liveNow
+					}
+					cancel()
+				}
+				if activeMem != "" && activeMem != "direct" {
+					if merged, ok := s.Mgr.RecordMemberGeoObservation(activeMem, res); ok {
+						if merged.UnstableRegion || (g.LockedRegion != "" && !strings.EqualFold(res.CountryCode, g.LockedRegion)) {
+							needReconcile = true
+						}
+					}
+				}
+				break
+			}
+		}
+		if needReconcile {
+			if upd, ev, err := s.Mgr.ReconcileRegionGroups(); err == nil && (ev > 0 || upd > 0) {
+				log.Printf("[geo-lock] probe %s (%s, unstable=%v) -> updated %d group(s), evicted %d", res.Tag, res.CountryCode, res.UnstableRegion, upd, ev)
+			}
 		}
 	}
 	writeJSON(w, 200, res)

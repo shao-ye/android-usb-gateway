@@ -3087,33 +3087,111 @@ type TestResult struct {
 	OK          bool   `json:"ok"`
 	LatencyMs   int64  `json:"latency_ms"`
 	ExitIP      string `json:"exit_ip,omitempty"`
-	CountryCode string `json:"country_code,omitempty"`
-	Country     string `json:"country,omitempty"`
-	City        string `json:"city,omitempty"`
-	Org         string `json:"org,omitempty"`
-	Error       string `json:"error,omitempty"`
-	TestedAt    string `json:"tested_at,omitempty"`
+	CountryCode    string   `json:"country_code,omitempty"`
+	Country        string   `json:"country,omitempty"`
+	City           string   `json:"city,omitempty"`
+	Org            string   `json:"org,omitempty"`
+	SeenCountries  []string `json:"seen_countries,omitempty"`
+	UnstableRegion bool     `json:"unstable_region,omitempty"`
+	Error          string   `json:"error,omitempty"`
+	TestedAt       string   `json:"tested_at,omitempty"`
 }
 
-func (m *Manager) SaveTestResult(res TestResult) {
+func mergeSeenCountries(lists ...[]string) []string {
+	set := map[string]bool{}
+	for _, list := range lists {
+		for _, raw := range list {
+			cc := strings.ToUpper(strings.TrimSpace(raw))
+			if len(cc) == 2 && cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' {
+				set[cc] = true
+			}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for cc := range set {
+		out = append(out, cc)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func isLikelyRotatingTag(tag string) bool {
+	lower := strings.ToLower(strings.TrimSpace(tag))
+	for _, kw := range []string{"balancer", "fast-b", "random", "rotate", "pool", "dynamic"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	cc, _ := InferNodeRegion(tag, nil)
+	return cc == ""
+}
+
+func (m *Manager) SaveTestResult(res TestResult) TestResult {
 	if res.Tag == "" {
-		return
+		return res
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ms := m.loadMetaUnlocked()
+	prev := ms.TestResults[res.Tag]
+	var prevCC, curCC []string
+	if prev.OK && prev.CountryCode != "" {
+		prevCC = []string{prev.CountryCode}
+	}
+	if res.OK && res.CountryCode != "" {
+		curCC = []string{res.CountryCode}
+	}
+	res.SeenCountries = mergeSeenCountries(prev.SeenCountries, prevCC, res.SeenCountries, curCC)
+	res.UnstableRegion = len(res.SeenCountries) >= 2
 	ms.TestResults[res.Tag] = res
 	_ = m.saveMetaUnlocked(ms)
+	return res
 }
 
-// TestOutbound starts an ephemeral sing-box SOCKS5 instance and fetches api.ipify.org through the target outbound.
+// RecordMemberGeoObservation propagates a GeoIP observation made through a proxy group
+// back onto its currently active member so rotating/drifted members are flagged immediately.
+func (m *Manager) RecordMemberGeoObservation(memberTag string, obs TestResult) (TestResult, bool) {
+	if memberTag == "" || !obs.OK || strings.TrimSpace(obs.CountryCode) == "" {
+		return TestResult{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms := m.loadMetaUnlocked()
+	cur := ms.TestResults[memberTag]
+	var prevCC []string
+	if cur.OK && cur.CountryCode != "" {
+		prevCC = []string{cur.CountryCode}
+	}
+	cur.Tag = memberTag
+	cur.OK = true
+	cur.LatencyMs = obs.LatencyMs
+	cur.ExitIP = obs.ExitIP
+	cur.CountryCode = strings.ToUpper(strings.TrimSpace(obs.CountryCode))
+	cur.Country = obs.Country
+	cur.City = obs.City
+	cur.Org = obs.Org
+	cur.Error = ""
+	if obs.TestedAt != "" {
+		cur.TestedAt = obs.TestedAt
+	}
+	cur.SeenCountries = mergeSeenCountries(cur.SeenCountries, prevCC, obs.SeenCountries, []string{cur.CountryCode})
+	cur.UnstableRegion = len(cur.SeenCountries) >= 2
+	ms.TestResults[memberTag] = cur
+	_ = m.saveMetaUnlocked(ms)
+	return cur, true
+}
+
+// TestOutbound starts an ephemeral sing-box SOCKS5 instance and fetches GeoIP + exit IP through the target outbound.
 func (m *Manager) TestOutbound(tag string) (res TestResult) {
 	res = TestResult{Tag: tag}
 	defer func() {
 		if res.TestedAt == "" {
 			res.TestedAt = time.Now().Format("01-02 15:04:05")
 		}
-		m.SaveTestResult(res)
+		res = m.SaveTestResult(res)
 	}()
 	cfg, err := m.LoadRaw()
 	if err != nil {
@@ -3242,6 +3320,7 @@ func (m *Manager) TestOutbound(tag string) (res TestResult) {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
+			DisableKeepAlives: true,
 			Dial: func(network, addr string) (net.Conn, error) {
 				return dialSOCKS5(proxyAddr, addr, 5*time.Second)
 			},
@@ -3263,7 +3342,7 @@ func (m *Manager) TestOutbound(tag string) (res TestResult) {
 	}
 	var resp *http.Response
 	var body []byte
-	for _, u := range probeURLs {
+	for idx, u := range probeURLs {
 		req, reqErr := http.NewRequest(http.MethodGet, u, nil)
 		if reqErr != nil {
 			continue
@@ -3284,6 +3363,35 @@ func (m *Manager) TestOutbound(tag string) (res TestResult) {
 				res.Country = parsed.Country
 				res.City = parsed.City
 				res.Org = parsed.Org
+				if parsed.CountryCode != "" {
+					res.SeenCountries = []string{parsed.CountryCode}
+				}
+				// For anonymous or balancer-like single nodes, send one fast confirmation probe over a fresh
+				// TCP connection to a different GeoIP host on the same ephemeral sing-box to immediately catch
+				// upstream multi-country rotating pools (e.g. GLaDOS Balancer-B1 / Fast-B1).
+				if parsed.CountryCode != "" && tag != "direct" && targetType != "selector" && targetType != "urltest" && isLikelyRotatingTag(tag) {
+					confirmURL := "http://ipinfo.io/json"
+					if idx > 0 {
+						confirmURL = "http://ip-api.com/json/?fields=status,query,countryCode,country,city,isp"
+					}
+					confirmClient := &http.Client{
+						Timeout:   4 * time.Second,
+						Transport: client.Transport,
+					}
+					if cReq, cErr := http.NewRequest(http.MethodGet, confirmURL, nil); cErr == nil {
+						cReq.Header.Set("User-Agent", "curl/8.5.0")
+						if cResp, cErr := confirmClient.Do(cReq); cErr == nil {
+							cBody, _ := io.ReadAll(io.LimitReader(cResp.Body, 4096))
+							_ = cResp.Body.Close()
+							if cResp.StatusCode == 200 {
+								if cParsed, cOK := parseGeoProbeBody(cBody); cOK && cParsed.CountryCode != "" {
+									res.SeenCountries = mergeSeenCountries(res.SeenCountries, []string{cParsed.CountryCode})
+									res.UnstableRegion = len(res.SeenCountries) >= 2
+								}
+							}
+						}
+					}
+				}
 				return res
 			}
 		}
