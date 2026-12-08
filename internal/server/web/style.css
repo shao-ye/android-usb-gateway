@@ -139,6 +139,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .hs-child-indent { padding-left: 14px; }
 .hs-tree-branch { color: #38bdf8; opacity: 0.75; font-family: Consolas, monospace; font-size: 13px; }
 .sub-meta { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
+.sub-meta.ellipsis { display: block; }
 .final-row { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
 .log-view {
   background: #090d16;
@@ -242,7 +243,7 @@ tr.rule-disabled { opacity: 0.48; }
 #tab-nodes th, #tab-nodes td { padding: 8px 6px; }
 #tab-nodes .ellipsis-tag { max-width: 145px; }
 #tab-nodes .ellipsis-addr { max-width: 165px; }
-#tab-nodes .ellipsis-probe { max-width: 168px; }
+#tab-nodes .ellipsis-probe { max-width: 215px; }
 #tab-nodes .actions-nowrap { gap: 4px; }
 #tab-nodes input[type="number"]::-webkit-inner-spin-button,
 #tab-nodes input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }

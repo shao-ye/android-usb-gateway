@@ -689,20 +689,21 @@ function renderProbeHtml(res) {
   const tsLine = res.tested_at ? t('nodes.probe_time', { ts: res.tested_at }) : '';
   if (res.ok) {
     const cc = (res.country_code || '').trim().toUpperCase();
-    const flag = countryFlag(cc);
     const seen = Array.isArray(res.seen_countries) && res.seen_countries.length ? res.seen_countries : (cc ? [cc] : []);
     const isUnstable = !!res.unstable_region;
+    const regLbl = regionLabel(cc);
     const mainTxt = isUnstable
       ? `⚠ ${t('nodes.probe_unstable', { ccs: seen.join('/') })} · ${res.latency_ms} ms`
-      : (cc ? `${flag ? flag + ' ' : ''}${cc} · ${res.latency_ms} ms` : `${res.latency_ms} ms · ${res.exit_ip}`);
+      : (cc ? `${regLbl} · ${res.latency_ms} ms` : `${res.latency_ms} ms · ${res.exit_ip}`);
     const tipParts = [`${res.latency_ms} ms`];
     if (res.exit_ip) tipParts.push(res.exit_ip);
     if (isUnstable) tipParts.push(t('nodes.probe_unstable', { ccs: seen.join('/') }));
-    if (cc) tipParts.push([res.country || cc, res.city].filter(Boolean).join(' / '));
+    if (cc) tipParts.push([cc, res.country, res.city].filter(Boolean).join(' / '));
     if (res.org) tipParts.push(res.org);
     const fullTip = tipParts.join(' · ') + tsLine;
+    const locTxt = cc ? (res.city ? `${cc} ${res.city}` : cc) : '';
     const subTxt = cc
-      ? [res.exit_ip, res.city].filter(Boolean).join(' · ')
+      ? [res.exit_ip, locTxt].filter(Boolean).join(' · ')
       : (res.tested_at || '');
     const subMeta = subTxt ? `<span class="sub-meta ellipsis ellipsis-probe" title="${escapeHtml(fullTip)}">${escapeHtml(subTxt)}</span>` : '';
     const badgeCls = isUnstable ? 'warn' : 'ok';
