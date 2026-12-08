@@ -2917,6 +2917,8 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 	var srcRules []srcDNSRule
 	hotspotOutbound := ""
 	hotspotTargetTag := ""
+	localOutbound := ""
+	localTargetTag := ""
 
 	if routeMap, ok := cfg["route"].(map[string]any); ok {
 		for _, rm := range extractMapSlice(routeMap["rules"]) {
@@ -2925,6 +2927,13 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 				if tgt := targetTagForOutbound(ob); tgt != "" {
 					hotspotOutbound = ob
 					hotspotTargetTag = tgt
+				}
+				continue
+			}
+			if hasInboundTag(rm, "s8-local-tproxy") {
+				if tgt := targetTagForOutbound(ob); tgt != "" {
+					localOutbound = ob
+					localTargetTag = tgt
 				}
 				continue
 			}
@@ -2955,6 +2964,7 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 	// Trim trailing source_ip_cidr rules that already match dns.final only when no distinct
 	// hotspot DNS inbound rule follows them (avoiding shadowing per-device hotspot overrides).
 	hasDistinctHotspotDNS := hotspotTargetTag != "" && hotspotTargetTag != dnsFinal
+	hasDistinctLocalDNS := localTargetTag != "" && localTargetTag != dnsFinal
 	if !hasDistinctHotspotDNS {
 		for len(srcRules) > 0 && dnsFinal != "" && srcRules[len(srcRules)-1].targetTag == dnsFinal {
 			srcRules = srcRules[:len(srcRules)-1]
@@ -2977,12 +2987,22 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 			"server":         srvTag,
 		})
 	}
-	if hasCellularDNS && ports != nil {
-		if p := ports[CellularOutboundTag]; p > 0 {
-			dnsRules = append([]map[string]any{{
-				"inbound": []string{fmt.Sprintf("mixed-%d", p)},
-				"server":  ManagedCellularDNSTag,
-			}}, dnsRules...)
+	if ports != nil {
+		if hasDirectDNS {
+			if p := ports["direct"]; p > 0 {
+				dnsRules = append([]map[string]any{{
+					"inbound": []string{fmt.Sprintf("mixed-%d", p)},
+					"server":  "dns-direct",
+				}}, dnsRules...)
+			}
+		}
+		if hasCellularDNS {
+			if p := ports[CellularOutboundTag]; p > 0 {
+				dnsRules = append([]map[string]any{{
+					"inbound": []string{fmt.Sprintf("mixed-%d", p)},
+					"server":  ManagedCellularDNSTag,
+				}}, dnsRules...)
+			}
 		}
 	}
 	if hasDistinctHotspotDNS {
@@ -2993,8 +3013,18 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 			})
 		}
 	}
+	if hasDistinctLocalDNS {
+		if srvTag := ensureServerForOutbound(localOutbound); srvTag != "" {
+			dnsRules = append(dnsRules, map[string]any{
+				"inbound": []string{"s8-local-tproxy"},
+				"server":  srvTag,
+			})
+		}
+	}
 
 	dnsMap["servers"] = nextServers
+	// Isolate DNS cache per upstream server so domestic/direct answers never pollute proxy DNS caches.
+	dnsMap["independent_cache"] = true
 	if len(dnsRules) > 0 {
 		dnsMap["rules"] = dnsRules
 	} else {

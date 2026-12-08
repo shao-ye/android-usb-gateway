@@ -82,6 +82,9 @@ run_svc() {
 ipt() {
   iptables -w 2 "$@"
 }
+ipt6() {
+  ip6tables -w 2 "$@"
+}
 
 # Detect active USB tethering interface across Android 9 (rndis0) and Android 10-15 (rndis0 / usb0 / ncm0)
 detect_usb_if() {
@@ -289,6 +292,12 @@ ensure_rules() {
   # Redirect DNS from USB clients into sing-box dns-in (port 15353)
   ipt -t nat -C PREROUTING -i "$USB_IF" -p udp --dport 53 -j REDIRECT --to-ports 15353 2>/dev/null || ipt -t nat -A PREROUTING -i "$USB_IF" -p udp --dport 53 -j REDIRECT --to-ports 15353 2>/dev/null || true
   ipt -t nat -C PREROUTING -i "$USB_IF" -p tcp --dport 53 -j REDIRECT --to-ports 15353 2>/dev/null || ipt -t nat -A PREROUTING -i "$USB_IF" -p tcp --dport 53 -j REDIRECT --to-ports 15353 2>/dev/null || true
+  # Fail-closed DNS & IPv6 anti-leak shield on USB interface (redirected IPv4 DNS enters INPUT, never FORWARD)
+  ipt -C FORWARD -i "$USB_IF" -p udp --dport 53 -j DROP 2>/dev/null || ipt -I FORWARD 1 -i "$USB_IF" -p udp --dport 53 -j DROP 2>/dev/null || true
+  ipt -C FORWARD -i "$USB_IF" -p tcp --dport 53 -j DROP 2>/dev/null || ipt -I FORWARD 1 -i "$USB_IF" -p tcp --dport 53 -j DROP 2>/dev/null || true
+  ipt6 -C FORWARD -i "$USB_IF" -j DROP 2>/dev/null || ipt6 -I FORWARD 1 -i "$USB_IF" -j DROP 2>/dev/null || true
+  ipt6 -C INPUT -i "$USB_IF" -p udp --dport 53 -j DROP 2>/dev/null || ipt6 -I INPUT 1 -i "$USB_IF" -p udp --dport 53 -j DROP 2>/dev/null || true
+  ipt6 -C INPUT -i "$USB_IF" -p tcp --dport 53 -j DROP 2>/dev/null || ipt6 -I INPUT 1 -i "$USB_IF" -p tcp --dport 53 -j DROP 2>/dev/null || true
 
   # Policy routing table 100 -> local loopback for TPROXY (marks 0x1, 0x2, 0x4)
   # Priority 9000-9999 stays strictly ahead of Android netd rules (10000+)
@@ -395,11 +404,21 @@ ensure_rules() {
     if pidof s8-sing-box >/dev/null 2>&1; then
       ipt -t nat -C PREROUTING -i "$apif" -p udp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || ipt -t nat -I PREROUTING 1 -i "$apif" -p udp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
       ipt -t nat -C PREROUTING -i "$apif" -p tcp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || ipt -t nat -I PREROUTING 1 -i "$apif" -p tcp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
+      ipt -C FORWARD -i "$apif" -p udp --dport 53 -j DROP 2>/dev/null || ipt -I FORWARD 1 -i "$apif" -p udp --dport 53 -j DROP 2>/dev/null || true
+      ipt -C FORWARD -i "$apif" -p tcp --dport 53 -j DROP 2>/dev/null || ipt -I FORWARD 1 -i "$apif" -p tcp --dport 53 -j DROP 2>/dev/null || true
+      ipt6 -C FORWARD -i "$apif" -j DROP 2>/dev/null || ipt6 -I FORWARD 1 -i "$apif" -j DROP 2>/dev/null || true
+      ipt6 -C INPUT -i "$apif" -p udp --dport 53 -j DROP 2>/dev/null || ipt6 -I INPUT 1 -i "$apif" -p udp --dport 53 -j DROP 2>/dev/null || true
+      ipt6 -C INPUT -i "$apif" -p tcp --dport 53 -j DROP 2>/dev/null || ipt6 -I INPUT 1 -i "$apif" -p tcp --dport 53 -j DROP 2>/dev/null || true
       ipt -t mangle -C PREROUTING -i "$apif" -p tcp -j S8_AP_TPROXY 2>/dev/null || ipt -t mangle -A PREROUTING -i "$apif" -p tcp -j S8_AP_TPROXY 2>/dev/null || true
       ipt -t mangle -C PREROUTING -i "$apif" -p udp -j S8_AP_TPROXY 2>/dev/null || ipt -t mangle -A PREROUTING -i "$apif" -p udp -j S8_AP_TPROXY 2>/dev/null || true
     else
       ipt -t nat -D PREROUTING -i "$apif" -p udp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
       ipt -t nat -D PREROUTING -i "$apif" -p tcp --dport 53 -j REDIRECT --to-ports 15354 2>/dev/null || true
+      ipt -D FORWARD -i "$apif" -p udp --dport 53 -j DROP 2>/dev/null || true
+      ipt -D FORWARD -i "$apif" -p tcp --dport 53 -j DROP 2>/dev/null || true
+      ipt6 -D FORWARD -i "$apif" -j DROP 2>/dev/null || true
+      ipt6 -D INPUT -i "$apif" -p udp --dport 53 -j DROP 2>/dev/null || true
+      ipt6 -D INPUT -i "$apif" -p tcp --dport 53 -j DROP 2>/dev/null || true
       ipt -t mangle -D PREROUTING -i "$apif" -p tcp -j S8_AP_TPROXY 2>/dev/null || true
       ipt -t mangle -D PREROUTING -i "$apif" -p udp -j S8_AP_TPROXY 2>/dev/null || true
     fi

@@ -731,17 +731,41 @@ func TestHotspotOutboundAndDNSDetour(t *testing.T) {
 		t.Fatalf("unexpected rule order srcIdx=%d hsIdx=%d localIdx=%d rules=%#v", srcIdx, hsIdx, localIdx, routeRules)
 	}
 
-	// Verify DNS rules preserve .252->dns-remote AND add inbound [dns-hotspot, s8-hotspot-tproxy] -> dns-ob-COX
+	// Verify DNS rules preserve .252->dns-remote, add hotspot->dns-ob-COX, add s8-local-tproxy->dns-direct, and enable independent_cache
 	dnsMap := cfg["dns"].(map[string]any)
-	dnsRules := extractMapSlice(dnsMap["rules"])
-	if len(dnsRules) != 2 {
-		t.Fatalf("expected 2 DNS rules (.252->dns-remote, hotspot->dns-ob-COX), got %#v", dnsRules)
+	if ic, _ := dnsMap["independent_cache"].(bool); !ic {
+		t.Fatalf("expected dns.independent_cache=true, got %#v", dnsMap["independent_cache"])
 	}
-	if dnsRules[0]["server"] != "dns-remote" || dnsRules[1]["server"] != "dns-ob-COX" {
+	dnsRules := extractMapSlice(dnsMap["rules"])
+	if len(dnsRules) != 3 {
+		t.Fatalf("expected 3 DNS rules (.252->dns-remote, hotspot->dns-ob-COX, local->dns-direct), got %#v", dnsRules)
+	}
+	if dnsRules[0]["server"] != "dns-remote" || dnsRules[1]["server"] != "dns-ob-COX" || dnsRules[2]["server"] != "dns-direct" {
 		t.Fatalf("unexpected DNS rules: %#v", dnsRules)
 	}
 	if !hasInboundTag(dnsRules[1], "dns-hotspot") || !hasInboundTag(dnsRules[1], "s8-hotspot-tproxy") {
 		t.Fatalf("expected hotspot DNS rule to match dns-hotspot and s8-hotspot-tproxy, got %#v", dnsRules[1])
+	}
+	if !hasInboundTag(dnsRules[2], "s8-local-tproxy") {
+		t.Fatalf("expected local DNS rule to match s8-local-tproxy, got %#v", dnsRules[2])
+	}
+	// Switching local outbound to COX should route s8-local-tproxy DNS through dns-ob-COX
+	if err := m.SetLocalOutbound("COX"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = m.LoadRaw()
+	dnsRules = extractMapSlice(cfg["dns"].(map[string]any)["rules"])
+	if len(dnsRules) != 3 || dnsRules[2]["server"] != "dns-ob-COX" || !hasInboundTag(dnsRules[2], "s8-local-tproxy") {
+		t.Fatalf("expected s8-local-tproxy DNS updated to dns-ob-COX, got %#v", dnsRules)
+	}
+	// Assigning a dedicated mixed port to direct should prepend mixed-<port> -> dns-direct
+	if err := m.SetNodePort("direct", 20020); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = m.LoadRaw()
+	dnsRules = extractMapSlice(cfg["dns"].(map[string]any)["rules"])
+	if len(dnsRules) != 4 || dnsRules[0]["server"] != "dns-direct" || !hasInboundTag(dnsRules[0], "mixed-20020") {
+		t.Fatalf("expected mixed-20020 -> dns-direct prepended, got %#v", dnsRules)
 	}
 }
 
