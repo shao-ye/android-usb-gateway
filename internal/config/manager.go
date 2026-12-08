@@ -124,6 +124,7 @@ type CellularConfig struct {
 type MACBinding struct {
 	MAC      string `json:"mac"`
 	LastIP   string `json:"last_ip"`
+	Source   string `json:"source,omitempty"`
 	Outbound string `json:"outbound,omitempty"`
 	Alias    string `json:"alias,omitempty"`
 	Hostname string `json:"hostname,omitempty"`
@@ -139,6 +140,7 @@ type BlockedMAC struct {
 type ObservedDevice struct {
 	IP       string
 	MAC      string
+	Source   string
 	Hostname string
 	Active   bool
 }
@@ -1640,6 +1642,7 @@ func (m *Manager) SyncObservedDevices(observed []ObservedDevice) ([]string, erro
 				nb := MACBinding{
 					MAC:      mac,
 					LastIP:   obs.IP,
+					Source:   obs.Source,
 					Alias:    dm.Alias,
 					Hostname: obs.Hostname,
 				}
@@ -1654,6 +1657,11 @@ func (m *Manager) SyncObservedDevices(observed []ObservedDevice) ([]string, erro
 
 		if obs.Hostname != "" && b.Hostname != obs.Hostname {
 			b.Hostname = obs.Hostname
+			ms.MACBindings[mac] = b
+			metaChanged = true
+		}
+		if obs.Source != "" && b.Source != obs.Source {
+			b.Source = obs.Source
 			ms.MACBindings[mac] = b
 			metaChanged = true
 		}

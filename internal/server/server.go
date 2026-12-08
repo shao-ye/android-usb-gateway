@@ -158,8 +158,16 @@ func (s *Server) SyncDeviceMACs() {
 				host = l.Hostname
 			}
 		}
+		src := d.Source
+		if src == "" {
+			if sysinfo.IsHotspotIface(d.Iface) {
+				src = "hotspot"
+			} else if d.Iface != "" {
+				src = "usb"
+			}
+		}
 		if mac != "" {
-			obs = append(obs, config.ObservedDevice{IP: d.IP, MAC: mac, Hostname: host, Active: active})
+			obs = append(obs, config.ObservedDevice{IP: d.IP, MAC: mac, Source: src, Hostname: host, Active: active})
 		}
 	}
 	for ip, l := range leases {
@@ -243,6 +251,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if hotspot.Subnet != "" {
 		_, hsNet, _ = net.ParseCIDR(hotspot.Subnet)
 	}
+	var usbNet *net.IPNet
+	if usbCIDR := sysinfo.ReadIfaceIP(usbIf); usbCIDR != "" {
+		_, usbNet, _ = net.ParseCIDR(usbCIDR)
+	}
+	_, defaultHSNet, _ := net.ParseCIDR("192.168.43.0/24")
 	var enabledRules []config.RuleSpec
 	for _, r := range rules {
 		if r.IsEnabled() {
@@ -255,11 +268,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 					seen[ip] = true
 					devIf := usbIf
 					devSrc := "usb"
-					if hsNet != nil {
-						if ipObj := net.ParseIP(ip); ipObj != nil && hsNet.Contains(ipObj) {
-							devIf = hotspot.Iface
-							devSrc = "hotspot"
+					ipObj := net.ParseIP(ip)
+					isHS := false
+					if hsNet != nil && ipObj != nil && hsNet.Contains(ipObj) {
+						isHS = true
+					} else if b, ok := bindingByLastIP[ip]; ok && b.Source == "hotspot" {
+						isHS = true
+					} else if ipObj != nil && (usbNet == nil || !usbNet.Contains(ipObj)) && defaultHSNet != nil && defaultHSNet.Contains(ipObj) {
+						isHS = true
+					}
+					if isHS {
+						devIf = hotspot.Iface
+						if devIf == "" {
+							devIf = "swlan0"
 						}
+						devSrc = "hotspot"
 					}
 					devices = append(devices, sysinfo.Device{IP: ip, Iface: devIf, Source: devSrc, State: "CONFIGURED"})
 				}
