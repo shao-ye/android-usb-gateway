@@ -99,7 +99,7 @@
 
 #### 节点管理、订阅同步与多端口映射（链式代理 + GeoIP 归属测速 + 折叠订阅组）
 
-![节点管理、订阅同步与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-v163.png)
+![节点管理、订阅同步与多端口映射](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-v163-hd.png)
 
 > **多端口独立出口用法**：
 > 1. 点击右上角 **「自动分配端口 (20001+)」** 批量生成，或在单行输入端口后点 **「设端口」**（支持普通节点、智能代理组与 `direct`）。
@@ -374,7 +374,7 @@ npx wrangler deploy
 
 #### Nodes, Subscriptions & Multi-Port Egress (Chained Relay + GeoIP Probe + Collapsible Subscriptions)
 
-![Nodes, Subscriptions & Multi-Port Egress](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-en-v163.png)
+![Nodes, Subscriptions & Multi-Port Egress](https://image.5202021.xyz/api/rfile/android-usb-gateway-nodes-en-v163-hd.png)
 
 > **How to Use Multi-Port Egress**:
 > 1. Click **"Auto-Assign Ports (20001+)"** for batch assignment or type a custom port and click **"Set"** (works for single nodes, Smart Proxy Groups, and `direct`).
