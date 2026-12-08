@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 456" width="1120" height="456" role="img" aria-label="Android USB Gateway Architecture Overview">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="coreGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#13253d"/>
+      <stop offset="100%" stop-color="#0e1b2e"/>
+    </linearGradient>
+    <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2dd4bf"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#fbbf24"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .hdr { font-size: 15px; font-weight: 700; fill: #f8fafc; }
+      .subhdr { font-size: 11.5px; fill: #94a3b8; }
+      .col { font-size: 11px; font-weight: 600; fill: #64748b; letter-spacing: 0.6px; }
+      .title { font-size: 13px; font-weight: 700; fill: #f1f5f9; }
+      .desc { font-size: 11.2px; fill: #94a3b8; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; fill: #7dd3fc; }
+      .edge { font-size: 10.5px; font-weight: 600; fill: #cbd5e1; }
+      .pill { font-size: 11.2px; fill: #e2e8f0; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1119" height="455" rx="14" fill="url(#bg)" stroke="#1e293b"/>
+
+  <!-- Header -->
+  <text x="28" y="32" class="hdr">Android USB Gateway · Transparent Proxy &amp; Dual-Core Architecture</text>
+  <text x="1092" y="32" text-anchor="end" class="subhdr">Zero VpnService · TPROXY + Multi-Port Mixed + Wi-Fi / 4G Dual-WAN</text>
+  <line x1="28" y1="44" x2="1092" y2="44" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Column headers -->
+  <text x="28" y="62" class="col">1. CLIENTS</text>
+  <text x="310" y="62" class="col">2. KERNEL INTERCEPT &amp; CONTROL</text>
+  <text x="580" y="62" class="col">3. ROUTING ENGINE</text>
+  <text x="866" y="62" class="col">4. EGRESS &amp; CLOUD SYNC</text>
+
+  <!-- Column 1: Clients -->
+  <g>
+    <rect x="28" y="74" width="230" height="72" rx="10" fill="#111c2f" stroke="#38bdf8" stroke-opacity="0.55"/>
+    <text x="42" y="98" class="title">Windows / Linux / VMs</text>
+    <text x="42" y="117" class="desc">USB tether · Per-IP isolated egress</text>
+    <text x="42" y="135" class="mono">USB RNDIS / NCM · 192.168.42.x</text>
+
+    <rect x="28" y="164" width="230" height="72" rx="10" fill="#111c2f" stroke="#a78bfa" stroke-opacity="0.55"/>
+    <text x="42" y="188" class="title">Wi-Fi Hotspot Clients</text>
+    <text x="42" y="207" class="desc">Phones / tablets · Zero-config proxy</text>
+    <text x="42" y="225" class="mono">swlan0 / ap0 · 192.168.43.x</text>
+
+    <rect x="28" y="254" width="230" height="72" rx="10" fill="#111c2f" stroke="#2dd4bf" stroke-opacity="0.55"/>
+    <text x="42" y="278" class="title">Android User Apps</text>
+    <text x="42" y="297" class="desc">Local egress · Per-package bypass</text>
+    <text x="42" y="315" class="mono">uid ≥ 10000 · exempt-packages.txt</text>
+
+    <rect x="28" y="348" width="230" height="78" rx="10" fill="#111c2f" stroke="#fbbf24" stroke-opacity="0.55"/>
+    <text x="42" y="372" class="title">Web UI &amp; Antidetect Browsers</text>
+    <text x="42" y="391" class="desc">Admin panel + per-profile proxy/4G IP</text>
+    <text x="42" y="411" class="mono">Web :8090 · Mixed :20001+</text>
+  </g>
+
+  <!-- Column 2: Intercept + Panel -->
+  <g>
+    <rect x="310" y="74" width="212" height="72" rx="10" fill="#111c2f" stroke="#38bdf8" stroke-opacity="0.45"/>
+    <text x="324" y="98" class="title">USB TPROXY + Anti-Leak</text>
+    <text x="324" y="117" class="desc">rndis0 / usb0 / ncm0 · IPv6 drop</text>
+    <text x="324" y="135" class="mono">TPROXY :12345 · DNS :15353</text>
+
+    <rect x="310" y="164" width="212" height="72" rx="10" fill="#111c2f" stroke="#a78bfa" stroke-opacity="0.45"/>
+    <text x="324" y="188" class="title">Hotspot TPROXY + MAC Block</text>
+    <text x="324" y="207" class="desc">MAC IP-drift tracking · raw DROP</text>
+    <text x="324" y="225" class="mono">TPROXY :12347 · DNS :15354</text>
+
+    <rect x="310" y="254" width="212" height="72" rx="10" fill="#111c2f" stroke="#2dd4bf" stroke-opacity="0.45"/>
+    <text x="324" y="278" class="title">Local OUTPUT TPROXY</text>
+    <text x="324" y="297" class="desc">fwmark 0x2 → 0x4 loopback guard</text>
+    <text x="324" y="315" class="mono">TPROXY :12346 · Matched DNS</text>
+
+    <rect x="310" y="348" width="212" height="78" rx="10" fill="#171f33" stroke="#fbbf24" stroke-opacity="0.7"/>
+    <text x="324" y="372" class="title">s8-panel Control Plane (Go)</text>
+    <text x="324" y="391" class="desc">Routing · Subs · Smart Balancer</text>
+    <text x="324" y="411" class="mono">:8090 USB LAN only · 1-Click OTA</text>
+  </g>
+
+  <!-- Column 3: sing-box core -->
+  <g>
+    <rect x="580" y="74" width="228" height="252" rx="12" fill="url(#coreGrad)" stroke="#22d3ee" stroke-width="1.5"/>
+    <text x="694" y="102" text-anchor="middle" class="title" style="font-size:14.5px;fill:#67e8f9">sing-box (linux/arm64)</text>
+    <line x1="596" y1="114" x2="792" y2="114" stroke="#1e3a5f" stroke-width="1"/>
+
+    <rect x="596" y="126" width="196" height="36" rx="7" fill="#0b1628" stroke="#1e3a5f"/>
+    <text x="694" y="148" text-anchor="middle" class="pill">TPROXY + Protocol Sniffing</text>
+
+    <rect x="596" y="172" width="196" height="36" rx="7" fill="#0b1628" stroke="#1e3a5f"/>
+    <text x="694" y="194" text-anchor="middle" class="pill">Independent-Cache Anti-Leak DNS</text>
+
+    <rect x="596" y="218" width="196" height="36" rx="7" fill="#0b1628" stroke="#1e3a5f"/>
+    <text x="694" y="240" text-anchor="middle" class="pill">Multi-Port Mixed (SOCKS5 / HTTP)</text>
+
+    <rect x="596" y="264" width="196" height="46" rx="7" fill="#0b1628" stroke="#1e3a5f"/>
+    <text x="694" y="284" text-anchor="middle" class="pill">Smart Groups + Region Lock</text>
+    <text x="694" y="301" text-anchor="middle" class="mono">Clash API · 127.0.0.1:9090</text>
+  </g>
+
+  <!-- Column 4: Egress + Cloud -->
+  <g>
+    <rect x="866" y="74" width="226" height="72" rx="10" fill="#111c2f" stroke="#818cf8" stroke-opacity="0.6"/>
+    <text x="880" y="98" class="title">Xray sidecar (linux/arm64)</text>
+    <text x="880" y="117" class="desc">VLESS-XHTTP local auto bridge</text>
+    <text x="880" y="135" class="mono">SOCKS5 · 127.0.0.1:30001+</text>
+
+    <rect x="866" y="164" width="226" height="72" rx="10" fill="#111c2f" stroke="#34d399" stroke-opacity="0.6"/>
+    <text x="880" y="188" class="title">Wi-Fi Proxies &amp; Chained Detour</text>
+    <text x="880" y="207" class="desc">wlan0 · Geo-Lock · Idle Throttling</text>
+    <text x="880" y="225" class="mono">VLESS / HY2 / AnyTLS / HTTP</text>
+
+    <rect x="866" y="254" width="226" height="72" rx="10" fill="#111c2f" stroke="#34d399" stroke-opacity="0.6"/>
+    <text x="880" y="278" class="title">SIM / eSIM 4G Native Direct</text>
+    <text x="880" y="297" class="desc">Dual-WAN · Strict Wi-Fi host lock</text>
+    <text x="880" y="315" class="mono">cellular-direct · rmnet_data*</text>
+
+    <rect x="866" y="348" width="226" height="78" rx="10" fill="#171f33" stroke="#fbbf24" stroke-opacity="0.6"/>
+    <text x="880" y="372" class="title">Cloudflare Workers + KV</text>
+    <text x="880" y="391" class="desc">Zero-Knowledge E2EE Cloud Sync</text>
+    <text x="880" y="411" class="mono">gzip + AES-256-GCM · 15 revs</text>
+  </g>
+
+  <!-- Edges: Col 1 -> Col 2 -->
+  <line x1="258" y1="110" x2="306" y2="110" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrBlue)"/>
+  <line x1="258" y1="200" x2="306" y2="200" stroke="#a78bfa" stroke-width="1.8" marker-end="url(#arrViolet)"/>
+  <line x1="258" y1="290" x2="306" y2="290" stroke="#2dd4bf" stroke-width="1.8" marker-end="url(#arrTeal)"/>
+  <line x1="258" y1="387" x2="306" y2="387" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arrAmber)"/>
+
+  <!-- Edges: Col 2 -> Col 3 -->
+  <line x1="522" y1="110" x2="576" y2="110" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrBlue)"/>
+  <line x1="522" y1="200" x2="576" y2="200" stroke="#a78bfa" stroke-width="1.8" marker-end="url(#arrViolet)"/>
+  <line x1="522" y1="290" x2="576" y2="290" stroke="#2dd4bf" stroke-width="1.8" marker-end="url(#arrTeal)"/>
+
+  <!-- Edge: s8-panel <-> sing-box -->
+  <path d="M 522 372 L 694 372 L 694 330" fill="none" stroke="#fbbf24" stroke-width="1.7" marker-start="url(#arrAmber)" marker-end="url(#arrAmber)"/>
+  <rect x="550" y="361" width="124" height="20" rx="4" fill="#0b1220"/>
+  <text x="612" y="375" text-anchor="middle" class="edge">Clash API / Reload</text>
+
+  <!-- Edge: s8-panel <-> Cloudflare -->
+  <line x1="526" y1="402" x2="862" y2="402" stroke="#fbbf24" stroke-width="1.7" stroke-dasharray="5 3" marker-start="url(#arrAmber)" marker-end="url(#arrAmber)"/>
+  <rect x="630" y="391" width="136" height="20" rx="4" fill="#0b1220"/>
+  <text x="698" y="405" text-anchor="middle" class="edge">AES-256-GCM E2EE</text>
+
+  <!-- Edges: Col 3 -> Col 4 -->
+  <line x1="812" y1="110" x2="862" y2="110" stroke="#a78bfa" stroke-width="1.8" marker-start="url(#arrViolet)" marker-end="url(#arrViolet)"/>
+  <line x1="808" y1="200" x2="862" y2="200" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+  <line x1="808" y1="290" x2="862" y2="290" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrGreen)"/>
+</svg>

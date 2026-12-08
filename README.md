@@ -134,17 +134,7 @@
 
 ### 架构总览
 
-```mermaid
-flowchart LR
-  PC["Windows / Linux / VM - USB RNDIS / NCM (192.168.42.x)"] -->|"TCP/UDP + DNS"| RNDIS["Android rndis0 / usb0 / ncm0 (192.168.42.129/24)"]
-  RNDIS -->|"TPROXY :12345 / DNS :15353"| SB["sing-box (linux/arm64) - TPROXY + DNS + Mixed :20001+"]
-  HS["Wi-Fi 共享热点终端 (192.168.43.x)"] -->|"TPROXY :12347 / DNS :15354"| SB
-  APP["Android 本机应用 (可按包名豁免)"] -->|"OUTPUT mark 0x2 → :12346"| SB
-  SB <-->|"VLESS-XHTTP 本地桥接"| XR["Xray sidecar (linux/arm64)"]
-  SB -->|"wlan0 / 4G SIM 双线"| NET["Internet / Proxy Nodes"]
-  PANEL["s8-panel Web 控制台 (:8090 仅限 USB 内网)"] <--> SB
-  PANEL <-->|"AES-256-GCM E2EE"| CF["Cloudflare Workers + KV (零知识云同步)"]
-```
+![Android USB Gateway 架构总览](docs/arch-zh.svg)
 
 ### 目录结构
 
@@ -410,17 +400,7 @@ npx wrangler deploy
 
 ### Architecture
 
-```mermaid
-flowchart LR
-  PC["Windows / Linux / VM - USB RNDIS / NCM (192.168.42.x)"] -->|"TCP/UDP + DNS"| RNDIS["Android rndis0 / usb0 / ncm0 (192.168.42.129/24)"]
-  RNDIS -->|"TPROXY :12345 / DNS :15353"| SB["sing-box (linux/arm64) - TPROXY + DNS + Mixed :20001+"]
-  HS["Wi-Fi Hotspot Clients (192.168.43.x)"] -->|"TPROXY :12347 / DNS :15354"| SB
-  APP["Android User Apps (per-package bypass)"] -->|"OUTPUT mark 0x2 → :12346"| SB
-  SB <-->|"VLESS-XHTTP Local Bridge"| XR["Xray sidecar (linux/arm64)"]
-  SB -->|"wlan0 / 4G SIM Dual-WAN"| NET["Internet / Proxy Nodes"]
-  PANEL["s8-panel Web Console (:8090 USB LAN only)"] <--> SB
-  PANEL <-->|"AES-256-GCM E2EE"| CF["Cloudflare Workers + KV (Zero-Knowledge Sync)"]
-```
+![Android USB Gateway Architecture Overview](docs/arch-en.svg)
 
 ### Project Structure
 
