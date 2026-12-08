@@ -4,7 +4,7 @@
 
 **[English](#english) ｜ [简体中文](#中文)**
 
-[![下载](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-v1.4.1-06b6d4?style=for-the-badge&logo=android&logoColor=white)](https://github.com/shao-ye/android-usb-gateway/releases/latest)
+[![下载](docs/badge-download.svg)](https://github.com/shao-ye/android-usb-gateway/releases/latest)
 [![Telegram](https://img.shields.io/badge/Telegram-%E4%BA%A4%E6%B5%81%E7%BE%A4-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/AndroidUSBGateway)
 [![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-%E8%B5%9E%E5%8A%A9%E9%A1%B9%E7%9B%AE-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/shao-ye)
 [![License](https://img.shields.io/badge/License-MIT-34d399?style=for-the-badge)](LICENSE)
