@@ -72,6 +72,7 @@ func main() {
 		AllowAnyIP: *allowAny,
 	}
 	go srv.StartDeviceSync(ctx)
+	go srv.StartSubscriptionAutoUpdater(ctx)
 
 	httpSrv := &http.Server{
 		Addr:              *listen,

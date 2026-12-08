@@ -146,15 +146,16 @@ type ObservedDevice struct {
 }
 
 type MetaStore struct {
-	Devices     map[string]DeviceMeta   `json:"devices"`
-	MACBindings map[string]MACBinding   `json:"mac_bindings,omitempty"`
-	BlockedMACs map[string]BlockedMAC   `json:"blocked_macs,omitempty"`
-	Ports       map[string]int          `json:"ports,omitempty"`
-	XrayNodes   map[string]XrayNodeSpec `json:"xray_nodes,omitempty"`
-	Rules       []RuleSpec              `json:"rules,omitempty"`
-	Groups      []ProxyGroupSpec        `json:"groups,omitempty"`
-	TestResults map[string]TestResult   `json:"test_results,omitempty"`
-	Cellular    CellularConfig          `json:"cellular,omitempty"`
+	Devices       map[string]DeviceMeta   `json:"devices"`
+	MACBindings   map[string]MACBinding   `json:"mac_bindings,omitempty"`
+	BlockedMACs   map[string]BlockedMAC   `json:"blocked_macs,omitempty"`
+	Ports         map[string]int          `json:"ports,omitempty"`
+	XrayNodes     map[string]XrayNodeSpec `json:"xray_nodes,omitempty"`
+	Rules         []RuleSpec              `json:"rules,omitempty"`
+	Groups        []ProxyGroupSpec        `json:"groups,omitempty"`
+	Subscriptions []SubscriptionSpec      `json:"subscriptions,omitempty"`
+	TestResults   map[string]TestResult   `json:"test_results,omitempty"`
+	Cellular      CellularConfig          `json:"cellular,omitempty"`
 }
 
 func (m *Manager) LoadRaw() (map[string]any, error) {

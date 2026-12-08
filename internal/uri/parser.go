@@ -74,6 +74,8 @@ func ParseLinkEx(link string) (ParsedNode, error) {
 		return parseHysteria2(link)
 	case strings.HasPrefix(lower, "tuic://"):
 		return parseTUIC(link)
+	case strings.HasPrefix(lower, "anytls://"):
+		return parseAnyTLS(link)
 	case strings.HasPrefix(lower, "http://"):
 		return parseHTTP(link, false)
 	case strings.HasPrefix(lower, "https://"):
@@ -658,6 +660,46 @@ func parseTUIC(link string) (ParsedNode, error) {
 		"tls":                tls,
 	}
 	return ParsedNode{Outbound: ob, Protocol: "tuic", Server: host, ServerPort: port}, nil
+}
+
+func parseAnyTLS(link string) (ParsedNode, error) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return ParsedNode{}, fmt.Errorf("AnyTLS URL 解析失败: %w", err)
+	}
+	password := u.User.Username()
+	if password == "" {
+		password = u.User.String()
+	}
+	host := u.Hostname()
+	port, err := parsePort(u.Port(), 443)
+	if err != nil || host == "" || password == "" {
+		return ParsedNode{}, fmt.Errorf("AnyTLS 参数不完整")
+	}
+	q := u.Query()
+	tag := decodeFrag(u, fmt.Sprintf("AnyTLS-%s:%d", host, port))
+	tls := map[string]any{"enabled": true}
+	if sni := strings.TrimSpace(q.Get("sni")); sni != "" {
+		tls["server_name"] = sni
+	}
+	if alpn := splitList(q.Get("alpn")); len(alpn) > 0 {
+		tls["alpn"] = alpn
+	}
+	if fp := strings.TrimSpace(q.Get("fp")); fp != "" {
+		tls["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
+	}
+	if isTruthy(q.Get("insecure")) || isTruthy(q.Get("allowInsecure")) {
+		tls["insecure"] = true
+	}
+	ob := map[string]any{
+		"type":        "anytls",
+		"tag":         tag,
+		"server":      host,
+		"server_port": port,
+		"password":    password,
+		"tls":         tls,
+	}
+	return ParsedNode{Outbound: ob, Protocol: "anytls", Server: host, ServerPort: port}, nil
 }
 
 func parseHTTP(link string, useTLS bool) (ParsedNode, error) {

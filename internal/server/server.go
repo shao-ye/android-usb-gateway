@@ -52,6 +52,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/nodes/port", s.handleNodePort)
 	mux.HandleFunc("/api/nodes/detour", s.handleNodeDetour)
 	mux.HandleFunc("/api/nodes/auto-ports", s.handleAutoPorts)
+	mux.HandleFunc("/api/subscriptions", s.handleGetSubscriptions)
+	mux.HandleFunc("/api/subscriptions/save", s.handleSaveSubscription)
+	mux.HandleFunc("/api/subscriptions/update", s.handleUpdateSubscription)
+	mux.HandleFunc("/api/subscriptions/delete", s.handleDeleteSubscription)
 	mux.HandleFunc("/api/groups", s.handleGetGroups)
 	mux.HandleFunc("/api/groups/save", s.handleSaveGroup)
 	mux.HandleFunc("/api/groups/delete", s.handleDeleteGroup)
@@ -423,6 +427,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		"final_outbound": finalOb,
 		"ports":          meta.Ports,
 		"xray_nodes":     meta.XrayNodes,
+		"subscriptions":  meta.Subscriptions,
 		"test_results":   meta.TestResults,
 	})
 }

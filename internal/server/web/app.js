@@ -1,7 +1,8 @@
-let state = { status: null, outbounds: [], rules: [], groups: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1' };
+let state = { status: null, outbounds: [], rules: [], groups: [], subscriptions: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1' };
 let editingReplace = false;
 let editingOldTag = '';
 let editingGroupOldTag = '';
+let editingSubId = '';
 
 document.querySelectorAll('#tabs .tab').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -115,6 +116,7 @@ async function refreshAll() {
     state.finalOutbound = cfg.final_outbound || '';
     state.ports = cfg.ports || {};
     state.xrayNodes = cfg.xray_nodes || {};
+    state.subscriptions = cfg.subscriptions || [];
     state.testResults = cfg.test_results || {};
     const counts = {};
     let localCount = 0;
@@ -136,6 +138,7 @@ async function refreshAll() {
     state.hotspotConnCount = hotspotCount;
     renderStatus();
     renderDevices();
+    renderSubscriptions();
     renderNodes();
     renderGroups();
     renderRules();
@@ -667,6 +670,218 @@ function renderProbeHtml(res) {
   }
   const errTxt = t('nodes.probe_fail', { err: res.error || t('nodes.probe_fail_default') });
   return `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(errTxt + tsLine)}">${escapeHtml(errTxt)}</span>${tsMeta}`;
+}
+
+function formatSubBytes(n) {
+  if (!n || n <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (v >= 100 ? v.toFixed(0) : (v >= 10 ? v.toFixed(1) : v.toFixed(2))) + ' ' + units[i];
+}
+
+function formatSubUsage(u) {
+  if (!u) return '<span class="hint">-</span>';
+  const used = (u.upload || 0) + (u.download || 0);
+  const parts = [];
+  if (u.total > 0) {
+    parts.push(`${formatSubBytes(used)} / ${formatSubBytes(u.total)}`);
+  } else if (used > 0) {
+    parts.push(formatSubBytes(used));
+  }
+  let expMeta = '';
+  if (u.expire > 0) {
+    const d = new Date(u.expire * 1000);
+    if (!isNaN(d.getTime())) {
+      const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      expMeta = `<span class="sub-meta">${escapeHtml(t('sub.expire', { date: ds }))}</span>`;
+    }
+  }
+  if (!parts.length && !expMeta) return '<span class="hint">-</span>';
+  return `<span class="badge">${escapeHtml(parts.join(' ') || '-')}</span>${expMeta}`;
+}
+
+function renderSubscriptions() {
+  const tb = document.getElementById('subsBody');
+  if (!tb) return;
+  const subs = state.subscriptions || [];
+  if (!subs.length) {
+    tb.innerHTML = `<tr><td colspan="6" class="hint">${escapeHtml(t('sub.empty'))}</td></tr>`;
+    return;
+  }
+  tb.innerHTML = subs.map((s, idx) => {
+    const fmtMap = {
+      'singbox-json': 'sing-box JSON',
+      'base64-uri': 'Base64 URI',
+      'uri-list': 'URI List',
+      'clash-yaml': 'Clash YAML'
+    };
+    const fmtLabel = fmtMap[s.format] || s.format || t('sub.fmt_auto');
+    const opts = [];
+    opts.push(s.proxy_tag ? t('sub.via_proxy', { tag: s.proxy_tag }) : t('sub.via_direct'));
+    if (s.group_tag) opts.push(`→ ${s.group_tag}`);
+    if (s.detour) opts.push(`⛓ ${s.detour}`);
+    const filterBits = [];
+    if (s.include_filter) filterBits.push(`+${s.include_filter}`);
+    if (s.exclude_filter) filterBits.push(`-${s.exclude_filter}`);
+    if (s.auto_update_min > 0) filterBits.push(t('sub.auto_every', { h: Math.round(s.auto_update_min / 60) }));
+    const statusHtml = s.last_error
+      ? `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(s.last_error)}">${escapeHtml(s.last_error)}</span><span class="sub-meta">${escapeHtml(s.last_updated || '-')}</span>`
+      : `<span class="badge ok">${escapeHtml(s.last_updated ? t('sub.synced_ok') : t('sub.never_synced'))}</span><span class="sub-meta">${escapeHtml(s.last_updated || '')}</span>`;
+    return `
+      <tr>
+        <td><b>${escapeHtml(s.name)}</b><span class="sub-meta ellipsis ellipsis-tag" title="${escapeHtml(s.url)}">${escapeHtml(s.url)}</span></td>
+        <td><span class="badge info">${escapeHtml(fmtLabel)}</span><span class="sub-meta">${escapeHtml(t('sub.node_cnt', { n: s.node_count || 0 }))}${s.tag_prefix ? ` · ${escapeHtml(s.tag_prefix)}*` : ''}</span></td>
+        <td>${formatSubUsage(s.userinfo)}</td>
+        <td><span class="sub-meta" style="margin-top:0;color:var(--text)">${escapeHtml(opts.join(' · '))}</span>${filterBits.length ? `<span class="sub-meta ellipsis ellipsis-addr" title="${escapeHtml(filterBits.join(' | '))}">${escapeHtml(filterBits.join(' · '))}</span>` : ''}</td>
+        <td>${statusHtml}</td>
+        <td class="actions-nowrap">
+          <button class="btn sm" onclick="updateSubscription('${escapeHtml(s.id)}', '${escapeHtml(s.name)}')">${escapeHtml(t('sub.update_btn'))}</button>
+          <button class="btn secondary sm" onclick="openSubModal(${idx})">${escapeHtml(t('common.edit'))}</button>
+          <button class="btn danger sm" onclick="deleteSubscription('${escapeHtml(s.id)}', '${escapeHtml(s.name)}', ${s.node_count || 0})">${escapeHtml(t('common.delete'))}</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function subFetchProxyOptions(selected) {
+  const opts = [`<option value="" ${!selected ? 'selected' : ''}>${escapeHtml(t('sub.via_direct'))}</option>`];
+  for (const o of state.outbounds) {
+    if (!o.tag || o.tag === 'direct' || o.type === 'block' || o.type === 'dns') continue;
+    const label = o.tag === 'cellular-direct'
+      ? t('common.cellular_direct')
+      : (o.type === 'selector' ? t('common.proxy_group') : (state.xrayNodes[o.tag] ? state.xrayNodes[o.tag].protocol : o.type));
+    opts.push(`<option value="${escapeHtml(o.tag)}" ${o.tag === selected ? 'selected' : ''}>${escapeHtml(o.tag)} (${escapeHtml(label)})</option>`);
+  }
+  return opts.join('');
+}
+
+function openSubModal(idx) {
+  const isEdit = idx !== null && idx !== undefined && state.subscriptions[idx];
+  const s = isEdit ? state.subscriptions[idx] : {
+    id: '', name: '', url: '', proxy_tag: '', tag_prefix: '', include_filter: '', exclude_filter: '',
+    detour: '', auto_port: false, group_tag: '', auto_update_min: 0, enabled: true
+  };
+  editingSubId = s.id || '';
+  document.getElementById('subModalTitle').textContent = isEdit ? t('sub.modal_edit') : t('sub.modal_new');
+  document.getElementById('subNameInput').value = s.name || '';
+  document.getElementById('subUrlInput').value = s.url || '';
+  document.getElementById('subProxySelect').innerHTML = subFetchProxyOptions(s.proxy_tag || '');
+  document.getElementById('subAutoUpdateSelect').value = String(s.auto_update_min || 0);
+  document.getElementById('subPrefixInput').value = s.tag_prefix || '';
+  document.getElementById('subGroupInput').value = s.group_tag || '';
+  document.getElementById('subIncludeInput').value = s.include_filter || '';
+  document.getElementById('subExcludeInput').value = s.exclude_filter || '';
+  document.getElementById('subDetourSelect').innerHTML = detourOptions('', s.detour || '');
+  document.getElementById('subAutoPortChk').checked = !!s.auto_port;
+  document.getElementById('subSyncNowChk').checked = true;
+  document.getElementById('subModal').classList.remove('hidden');
+}
+
+async function submitSubModal() {
+  try {
+    const subscription = {
+      id: editingSubId,
+      name: document.getElementById('subNameInput').value.trim(),
+      url: document.getElementById('subUrlInput').value.trim(),
+      proxy_tag: document.getElementById('subProxySelect').value || '',
+      tag_prefix: document.getElementById('subPrefixInput').value.trim(),
+      include_filter: document.getElementById('subIncludeInput').value.trim(),
+      exclude_filter: document.getElementById('subExcludeInput').value.trim(),
+      detour: document.getElementById('subDetourSelect').value || '',
+      auto_port: document.getElementById('subAutoPortChk').checked,
+      group_tag: document.getElementById('subGroupInput').value.trim(),
+      auto_update_min: parseInt(document.getElementById('subAutoUpdateSelect').value || '0', 10) || 0,
+      enabled: true
+    };
+    const sync_now = document.getElementById('subSyncNowChk').checked;
+    const res = await withLoading(sync_now ? t('sub.sync_loading', { name: subscription.name || 'Subscription' }) : t('sub.save_loading'), async () => {
+      const r = await api('/api/subscriptions/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscription, sync_now })
+      });
+      closeModals();
+      await refreshAll();
+      return r;
+    });
+    if (res.sync) {
+      toast(t('sub.sync_ok', { name: subscription.name, n: res.sync.node_count, add: res.sync.added, upd: res.sync.updated, rem: res.sync.removed }));
+    } else {
+      toast(t('sub.save_ok', { name: subscription.name }));
+    }
+  } catch (e) {
+    toast(e.message, true);
+    refreshAll();
+  }
+}
+
+async function updateSubscription(id, name) {
+  try {
+    const res = await withLoading(t('sub.sync_loading', { name }), async () => {
+      const r = await api('/api/subscriptions/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id })
+      });
+      await refreshAll();
+      return r;
+    });
+    const s = res.sync || {};
+    toast(t('sub.sync_ok', { name, n: s.node_count || 0, add: s.added || 0, upd: s.updated || 0, rem: s.removed || 0 }));
+  } catch (e) {
+    toast(e.message, true);
+    refreshAll();
+  }
+}
+
+async function updateAllSubscriptions() {
+  if (!(state.subscriptions || []).length) {
+    toast(t('sub.empty'), true);
+    return;
+  }
+  try {
+    const res = await withLoading(t('sub.update_all_loading'), async () => {
+      const r = await api('/api/subscriptions/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ all: true })
+      });
+      await refreshAll();
+      return r;
+    });
+    const okCnt = (res.results || []).length;
+    const errCnt = (res.errors || []).length;
+    if (errCnt > 0) {
+      toast(t('sub.update_all_partial', { ok: okCnt, err: errCnt }), true);
+    } else {
+      toast(t('sub.update_all_ok', { ok: okCnt }));
+    }
+  } catch (e) {
+    toast(e.message, true);
+    refreshAll();
+  }
+}
+
+async function deleteSubscription(id, name, nodeCount) {
+  if (!confirm(t('sub.del_confirm', { name }))) return;
+  let remove_nodes = false;
+  if (nodeCount > 0) {
+    remove_nodes = confirm(t('sub.del_nodes_confirm', { name, n: nodeCount }));
+  }
+  try {
+    await withLoading(t('sub.del_loading', { name }), async () => {
+      await api('/api/subscriptions/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, remove_nodes })
+      });
+      await refreshAll();
+    });
+    toast(t('sub.del_ok', { name }));
+  } catch (e) { toast(e.message, true); }
 }
 
 function detourOptions(curTag, selected) {
@@ -1946,6 +2161,7 @@ window.onPanelLangChanged = function () {
   if (state.status) {
     renderStatus();
     renderDevices();
+    renderSubscriptions();
     renderNodes();
     renderGroups();
     renderRules();

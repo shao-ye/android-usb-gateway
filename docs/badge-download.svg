@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="131" height="28" role="img" aria-label="下载: V1.4.2">
-  <title>下载: V1.4.2</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="131" height="28" role="img" aria-label="下载: V1.5.0">
+  <title>下载: V1.5.0</title>
   <g shape-rendering="crispEdges">
     <rect width="63.5" height="28" fill="#555"/>
     <rect x="63.5" width="67.5" height="28" fill="#06b6d4"/>
@@ -10,7 +10,7 @@
     </g>
     <g text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="100">
       <text transform="scale(.1)" x="402.5" y="175" textLength="225">下载</text>
-      <text transform="scale(.1)" x="972.5" y="175" textLength="435" font-weight="bold">V1.4.2</text>
+      <text transform="scale(.1)" x="972.5" y="175" textLength="435" font-weight="bold">V1.5.0</text>
     </g>
   </g>
 </svg>

@@ -119,6 +119,32 @@
     <section id="tab-nodes" class="panel hidden">
       <div class="box">
         <div class="box-head">
+          <h2 data-i18n="sub.title">订阅管理（自动识别 sing-box JSON / Shadowrocket Base64 / Clash YAML）</h2>
+          <div class="actions">
+            <button class="btn" onclick="openSubModal(null)" data-i18n="sub.add_btn">+ 导入订阅</button>
+            <button class="btn secondary" onclick="updateAllSubscriptions()" data-i18n="sub.update_all">全部更新</button>
+          </div>
+        </div>
+        <p class="hint" data-i18n-html="sub.hint">推荐直接填 <code>Singbox / SFA</code> 原生 JSON 订阅（100% 保留 <code>AnyTLS</code> 等 1.14+ 协议），同时自动兼容 <code>Shadowrocket</code> Base64 与 <code>Clash/Mihomo YAML</code>；更新订阅只同步该订阅名下节点，绝不覆盖手动自建节点。</p>
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="sub.th_name">订阅名称</th>
+              <th data-i18n="sub.th_info">格式 / 节点数</th>
+              <th data-i18n="sub.th_usage">流量与到期</th>
+              <th data-i18n="sub.th_opts">拉取与过滤</th>
+              <th data-i18n="sub.th_status">上次更新 / 状态</th>
+              <th data-i18n="sub.th_action">操作</th>
+            </tr>
+          </thead>
+          <tbody id="subsBody">
+            <tr><td colspan="6" class="hint" data-i18n="sub.empty">暂无订阅，点击「+ 导入订阅」添加机场或服务商订阅链接</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="box">
+        <div class="box-head">
           <h2 data-i18n="nodes.title">代理节点与多端口映射（BitBrowser 可直连 192.168.42.129:端口）</h2>
           <div class="actions">
             <button class="btn" onclick="openImportModal()" data-i18n="nodes.import">+ 批量导入链接</button>
@@ -389,8 +415,8 @@
   <div id="importModal" class="modal hidden">
     <div class="modal-card">
       <h3 data-i18n="mod.import_title">批量导入代理链接</h3>
-      <p class="hint" data-i18n-html="mod.import_hint">支持每行一条 <code>vless://</code>（含 <code>xhttp</code>）、<code>vmess://</code>、<code>trojan://</code>、<code>ss://</code>、<code>hysteria2://</code>、<code>tuic://</code>、<code>http://</code>、<code>https://</code>、<code>socks5://</code> 链接：</p>
-      <textarea id="importText" rows="7" placeholder="vless://...&#10;vmess://...&#10;trojan://...&#10;ss://...&#10;hysteria2://...&#10;tuic://...&#10;http://token@host:port#住宅节点&#10;socks5://user:pass@host:port#S5节点"></textarea>
+      <p class="hint" data-i18n-html="mod.import_hint">支持每行一条 <code>vless://</code>（含 <code>xhttp</code>）、<code>vmess://</code>、<code>trojan://</code>、<code>ss://</code>、<code>hysteria2://</code>、<code>tuic://</code>、<code>anytls://</code>、<code>http://</code>、<code>https://</code>、<code>socks5://</code> 链接：</p>
+      <textarea id="importText" rows="7" placeholder="vless://...&#10;vmess://...&#10;trojan://...&#10;ss://...&#10;hysteria2://...&#10;tuic://...&#10;anytls://...&#10;http://token@host:port#住宅节点&#10;socks5://user:pass@host:port#S5节点"></textarea>
       <div class="form-row" style="margin:8px 0">
         <label data-i18n="mod.import_detour">统一前置代理（可选，链式代理如住宅 HTTP/SOCKS5）</label>
         <select id="importDetourSelect"></select>
@@ -400,6 +426,39 @@
       <div class="modal-foot">
         <button class="btn secondary" onclick="closeModals()" data-i18n="common.cancel">取消</button>
         <button class="btn" onclick="submitImport()" data-i18n="mod.import_submit">解析并应用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 订阅添加/编辑弹窗 -->
+  <div id="subModal" class="modal hidden">
+    <div class="modal-card">
+      <h3 id="subModalTitle" data-i18n="sub.modal_new">导入订阅</h3>
+      <p class="hint" data-i18n="sub.modal_hint">自动识别 sing-box JSON（首选，完整支持 AnyTLS）、Shadowrocket Base64/URI 与 Clash/Mihomo YAML。</p>
+      <div class="form-row"><label data-i18n="sub.name_label">订阅名称（如 GLaDOS）</label><input id="subNameInput" data-i18n-placeholder="sub.name_ph" placeholder="例如 GLaDOS" /></div>
+      <div class="form-row"><label data-i18n="sub.url_label">订阅链接 (URL)</label><input id="subUrlInput" data-i18n-placeholder="sub.url_ph" placeholder="https://..." /></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">
+        <div class="form-row"><label data-i18n="sub.proxy_label">拉取通道（国内直连超时可选现有代理）</label><select id="subProxySelect"></select></div>
+        <div class="form-row">
+          <label data-i18n="sub.auto_upd_label">后台定时更新</label>
+          <select id="subAutoUpdateSelect">
+            <option value="0" data-i18n="sub.auto_0">仅手动更新</option>
+            <option value="360" data-i18n="sub.auto_360">每 6 小时</option>
+            <option value="720" data-i18n="sub.auto_720">每 12 小时</option>
+            <option value="1440" data-i18n="sub.auto_1440">每 24 小时</option>
+          </select>
+        </div>
+        <div class="form-row"><label data-i18n="sub.prefix_label">节点名前缀（可选）</label><input id="subPrefixInput" data-i18n-placeholder="sub.prefix_ph" placeholder="例如 GL-" /></div>
+        <div class="form-row"><label data-i18n="sub.group_label">自动同步至智能代理组（可选）</label><input id="subGroupInput" data-i18n-placeholder="sub.group_ph" placeholder="例如 GLaDOS-Auto" /></div>
+        <div class="form-row"><label data-i18n="sub.inc_label">仅保留包含关键词（逗号分隔，可选）</label><input id="subIncludeInput" data-i18n-placeholder="sub.inc_ph" placeholder="例如 US, JP, SG" /></div>
+        <div class="form-row"><label data-i18n="sub.exc_label">排除关键词（逗号分隔，可选）</label><input id="subExcludeInput" data-i18n-placeholder="sub.exc_ph" placeholder="例如 X5, 到期, 剩余" /></div>
+      </div>
+      <div class="form-row" style="margin-top:4px"><label data-i18n="sub.detour_label">统一前置代理（可选，链式代理）</label><select id="subDetourSelect"></select></div>
+      <label class="chk"><input type="checkbox" id="subAutoPortChk" /> <span data-i18n="sub.autoport_chk">自动为订阅节点分配独立端口（20001 起）</span></label>
+      <label class="chk"><input type="checkbox" id="subSyncNowChk" checked /> <span data-i18n="sub.syncnow_chk">保存后立即拉取并应用节点</span></label>
+      <div class="modal-foot">
+        <button class="btn secondary" onclick="closeModals()" data-i18n="common.cancel">取消</button>
+        <button class="btn" onclick="submitSubModal()" data-i18n="sub.submit_btn">保存并同步</button>
       </div>
     </div>
   </div>
