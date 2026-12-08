@@ -244,6 +244,13 @@ tr.rule-disabled { opacity: 0.48; }
 #tab-nodes .ellipsis-addr { max-width: 165px; }
 #tab-nodes .ellipsis-probe { max-width: 168px; }
 #tab-nodes .actions-nowrap { gap: 4px; }
+#tab-nodes input[type="number"]::-webkit-inner-spin-button,
+#tab-nodes input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+#tab-nodes input[type="number"] { -moz-appearance: textfield; }
+.sub-group-row { background: rgba(56,189,248,0.08); cursor: pointer; }
+.sub-group-row:hover { background: rgba(56,189,248,0.13); }
+.sub-child-row { background: rgba(56,189,248,0.035); }
+.sub-child-row td:first-child { border-left: 2px solid rgba(56,189,248,0.45); }
 .actions-nowrap {
   display: flex;
   gap: 6px;

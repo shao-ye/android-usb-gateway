@@ -1,4 +1,4 @@
-let state = { status: null, outbounds: [], rules: [], groups: [], subscriptions: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1' };
+let state = { status: null, outbounds: [], rules: [], groups: [], subscriptions: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1', subExpanded: JSON.parse(localStorage.getItem('s8_sub_expanded') || '{}') };
 let editingReplace = false;
 let editingOldTag = '';
 let editingGroupOldTag = '';
@@ -908,10 +908,29 @@ function detourOptions(curTag, selected) {
   return opts.join('');
 }
 
+function toggleSubNodes(subId) {
+  state.subExpanded[subId] = !state.subExpanded[subId];
+  try { localStorage.setItem('s8_sub_expanded', JSON.stringify(state.subExpanded)); } catch (_) {}
+  renderNodes();
+}
+
 function renderNodes() {
   const tb = document.getElementById('nodesBody');
   const hostIP = '192.168.42.129';
-  tb.innerHTML = state.outbounds.map((o, idx) => {
+
+  const subByTag = new Map();
+  const subOrder = [];
+  const subById = new Map();
+  for (const s of (state.subscriptions || [])) {
+    if (!s || !s.id) continue;
+    subOrder.push(s.id);
+    subById.set(s.id, s);
+    for (const tag of (s.node_tags || [])) {
+      if (tag && !subByTag.has(tag)) subByTag.set(tag, s.id);
+    }
+  }
+
+  const renderNodeRow = (o, idx, isSubChild, isHidden) => {
     const xinfo = state.xrayNodes[o.tag];
     const grpIdx = o.type === 'selector' ? (state.groups || []).findIndex(g => g.tag === o.tag) : -1;
     const grp = grpIdx >= 0 ? state.groups[grpIdx] : null;
@@ -934,7 +953,7 @@ function renderNodes() {
     const port = state.ports[o.tag] || 0;
     const portHtml = !allowPort ? '<span class="hint">-</span>' : `
       <div style="display:flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap">
-        <input id="node-port-${idx}" type="number" min="0" max="65535" value="${port > 0 ? port : ''}" placeholder="${escapeHtml(t('nodes.port_ph'))}" style="width:64px" />
+        <input id="node-port-${idx}" type="number" min="0" max="65535" value="${port > 0 ? port : ''}" placeholder="${escapeHtml(t('nodes.port_ph'))}" style="width:68px" />
         <button class="btn secondary sm" onclick="saveNodePort('${escapeHtml(o.tag)}', ${idx})">${escapeHtml(t('nodes.set_port'))}</button>
         ${port > 0 ? `<button class="btn secondary sm" onclick="copyAddr('${hostIP}:${port}')">${escapeHtml(t('nodes.copy_port', { port }))}</button>` : ''}
       </div>
@@ -945,9 +964,13 @@ function renderNodes() {
       ? `<button class="btn secondary sm" onclick="openGroupModal(${grpIdx})">${escapeHtml(t('common.edit'))}</button>`
       : `<button class="btn secondary sm" onclick="openNodeEditor(${idx})">${escapeHtml(t('common.edit'))}</button>`;
     const protoCls = isCell ? 'info' : (xinfo || grpIdx >= 0 ? 'ok' : (o.type === 'http' || o.type === 'socks' ? 'warn' : ''));
+    const rowCls = isSubChild ? ('sub-child-row' + (isHidden ? ' hidden' : '')) : '';
+    const tagCell = isSubChild
+      ? `<div class="dev-ip-cell hs-child-indent"><span class="hs-tree-branch">└</span><b class="ellipsis ellipsis-tag" title="${escapeHtml(o.tag)}">${escapeHtml(o.tag)}</b></div>`
+      : `<b class="ellipsis ellipsis-tag" title="${escapeHtml(o.tag)}">${escapeHtml(o.tag)}</b>`;
     return `
-      <tr>
-        <td><b class="ellipsis ellipsis-tag" title="${escapeHtml(o.tag)}">${escapeHtml(o.tag)}</b></td>
+      <tr class="${rowCls}">
+        <td>${tagCell}</td>
         <td><span class="badge ${protoCls}">${escapeHtml(proto)}</span></td>
         <td><code class="ellipsis ellipsis-addr" title="${escapeHtml(addr)}">${escapeHtml(addr)}</code></td>
         <td>${detourHtml}</td>
@@ -960,7 +983,53 @@ function renderNodes() {
         </td>
       </tr>
     `;
-  }).join('');
+  };
+
+  const manualRows = [];
+  const subBuckets = new Map();
+  state.outbounds.forEach((o, idx) => {
+    const sid = subByTag.get(o.tag);
+    if (sid) {
+      if (!subBuckets.has(sid)) subBuckets.set(sid, []);
+      subBuckets.get(sid).push({ o, idx });
+    } else {
+      manualRows.push(renderNodeRow(o, idx, false, false));
+    }
+  });
+
+  const subSectionRows = [];
+  const fmtMap = { 'singbox-json': 'sing-box JSON', 'base64-uri': 'Base64 URI', 'uri-list': 'URI List', 'clash-yaml': 'Clash YAML' };
+  for (const sid of subOrder) {
+    const items = subBuckets.get(sid);
+    if (!items || !items.length) continue;
+    const s = subById.get(sid);
+    const expanded = !!state.subExpanded[sid];
+    const arrow = expanded ? '▾' : '▸';
+    const boundPorts = items.reduce((acc, it) => acc + ((state.ports[it.o.tag] || 0) > 0 ? 1 : 0), 0);
+    const metaBits = [fmtMap[s.format] || s.format || t('sub.fmt_auto')];
+    if (boundPorts > 0) metaBits.push(t('nodes.sub_ports_bound', { n: boundPorts }));
+    if (s.group_tag) metaBits.push(`→ ${s.group_tag}`);
+    if (s.detour) metaBits.push(`⛓ ${s.detour}`);
+    subSectionRows.push(`
+      <tr class="sub-group-row" onclick="toggleSubNodes('${escapeHtml(sid)}')" title="${escapeHtml(t('nodes.sub_toggle_title'))}">
+        <td colspan="6">
+          <div class="dev-ip-cell">
+            <b>${escapeHtml(t('nodes.sub_group_label', { name: s.name }))}</b>
+            <button type="button" class="hs-toggle" onclick="event.stopPropagation();toggleSubNodes('${escapeHtml(sid)}')">${arrow} ${escapeHtml(t('sub.node_cnt', { n: items.length }))}</button>
+            <span class="hint" style="margin:0">${escapeHtml(metaBits.join(' · '))}</span>
+          </div>
+        </td>
+        <td class="actions-nowrap" onclick="event.stopPropagation()">
+          <button class="btn secondary sm" onclick="updateSubscription('${escapeHtml(sid)}', '${escapeHtml(s.name)}')">${escapeHtml(t('sub.update_btn'))}</button>
+        </td>
+      </tr>
+    `);
+    for (const it of items) {
+      subSectionRows.push(renderNodeRow(it.o, it.idx, true, !expanded));
+    }
+  }
+
+  tb.innerHTML = manualRows.join('') + subSectionRows.join('');
 }
 
 async function saveNodeDetour(tag, detour) {
