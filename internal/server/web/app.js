@@ -1,4 +1,4 @@
-let state = { status: null, outbounds: [], rules: [], groups: [], subscriptions: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1', subExpanded: JSON.parse(localStorage.getItem('s8_sub_expanded') || '{}') };
+let state = { status: null, outbounds: [], rules: [], groups: [], subscriptions: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1', subExpanded: JSON.parse(localStorage.getItem('s8_sub_expanded') || '{}'), grpExpanded: JSON.parse(localStorage.getItem('s8_grp_expanded') || '{}') };
 let editingReplace = false;
 let editingOldTag = '';
 let editingGroupOldTag = '';
@@ -1536,9 +1536,30 @@ async function loadGroups() {
   } catch (e) { toast(e.message, true); }
 }
 
+function toggleGroupCard(tag) {
+  state.grpExpanded[tag] = !state.grpExpanded[tag];
+  try { localStorage.setItem('s8_grp_expanded', JSON.stringify(state.grpExpanded)); } catch (_) {}
+  renderGroups();
+}
+
+function toggleAllGroups() {
+  const groups = state.groups || [];
+  const anyCollapsed = groups.some(g => !state.grpExpanded[g.tag]);
+  for (const g of groups) {
+    state.grpExpanded[g.tag] = anyCollapsed;
+  }
+  try { localStorage.setItem('s8_grp_expanded', JSON.stringify(state.grpExpanded)); } catch (_) {}
+  renderGroups();
+}
+
 function renderGroups() {
   const wrap = document.getElementById('groupsList');
   if (!wrap) return;
+  const toggleAllBtn = document.getElementById('btnToggleAllGroups');
+  if (toggleAllBtn) {
+    const anyCollapsed = (state.groups || []).some(g => !state.grpExpanded[g.tag]);
+    toggleAllBtn.textContent = anyCollapsed ? t('grp.expand_all') : t('grp.collapse_all');
+  }
   if (!state.groups || !state.groups.length) {
     wrap.innerHTML = `<p class="hint">${escapeHtml(t('grp.empty'))}</p>`;
     return;
@@ -1549,7 +1570,22 @@ function renderGroups() {
     const cur = g.effective_current || g.current || '-';
     const evalMeta = g.last_eval_at ? t('grp.last_eval', { ts: fmtRelTime(g.last_eval_at) }) : t('grp.wait_eval');
     const swMeta = g.last_switch_reason ? t('grp.last_sw', { ts: fmtRelTime(g.last_switch_at), reason: escapeHtml(g.last_switch_reason) }) : '';
-    const rows = (g.members_metrics || []).map(m => {
+    const metrics = g.members_metrics || [];
+    const memberCnt = metrics.length || (g.members || []).length;
+    const expanded = !!state.grpExpanded[g.tag];
+    const arrow = expanded ? '▾' : '▸';
+    let healthyCnt = 0;
+    let sampledCnt = 0;
+    for (const m of metrics) {
+      if (m.sample_count > 0) {
+        sampledCnt++;
+        if (m.last_ok && m.score > 0 && m.consec_fails < (g.fail_threshold || 2)) healthyCnt++;
+      }
+    }
+    const healthBadge = sampledCnt > 0
+      ? `<span class="badge ${healthyCnt > 0 ? 'ok' : 'err'}">${escapeHtml(t('grp.healthy_cnt', { ok: healthyCnt, n: memberCnt }))}</span>`
+      : '';
+    const rows = metrics.map(m => {
       const isCur = m.tag === cur;
       let statusHtml = `<span class="badge">${escapeHtml(t('grp.st_pending'))}</span>`;
       if (m.sample_count > 0) {
@@ -1586,35 +1622,39 @@ function renderGroups() {
       : '';
     return `
       <div class="group-card">
-        <div class="group-head">
+        <div class="group-head" style="cursor:pointer;${expanded ? '' : 'margin-bottom:0'}" onclick="toggleGroupCard('${escapeHtml(g.tag)}')" title="${escapeHtml(t('grp.toggle_title'))}">
           <div>
             <b style="font-size:15px">${escapeHtml(g.tag)}</b>
+            <button type="button" class="hs-toggle" onclick="event.stopPropagation();toggleGroupCard('${escapeHtml(g.tag)}')">${arrow} ${escapeHtml(t('grp.members_cnt', { n: memberCnt }))}</button>
+            ${healthBadge}
             <span class="badge">${escapeHtml(stLabel)}</span>
             ${enBadge}
             <span class="badge ok">${escapeHtml(t('grp.cur_badge', { cur }))}</span>
             <span class="sub-meta">${escapeHtml(t('grp.meta_line', { intv: g.interval_sec || 60, fail: g.fail_threshold || 2, cool: g.cooldown_sec || 300, margin: g.switch_margin_pct || 25, eval: evalMeta, sw: '' }))}${swMeta}</span>
           </div>
-          <div class="actions">
+          <div class="actions" onclick="event.stopPropagation()">
             <button class="btn sm" onclick="evaluateGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('grp.eval_one'))}</button>
             <button class="btn secondary sm" onclick="openGroupModal(${gi})">${escapeHtml(t('common.edit'))}</button>
             <button class="btn danger sm" onclick="deleteGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('common.delete'))}</button>
           </div>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>${escapeHtml(t('grp.th_member'))}</th>
-              <th>${escapeHtml(t('grp.th_score'))}</th>
-              <th>${escapeHtml(t('grp.th_succ'))}</th>
-              <th>${escapeHtml(t('grp.th_lat'))}</th>
-              <th>${escapeHtml(t('grp.th_last'))}</th>
-              <th>${escapeHtml(t('grp.th_health'))}</th>
-              <th>${escapeHtml(t('grp.th_action'))}</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-        ${histHtml}
+        <div class="${expanded ? '' : 'hidden'}">
+          <table>
+            <thead>
+              <tr>
+                <th>${escapeHtml(t('grp.th_member'))}</th>
+                <th>${escapeHtml(t('grp.th_score'))}</th>
+                <th>${escapeHtml(t('grp.th_succ'))}</th>
+                <th>${escapeHtml(t('grp.th_lat'))}</th>
+                <th>${escapeHtml(t('grp.th_last'))}</th>
+                <th>${escapeHtml(t('grp.th_health'))}</th>
+                <th>${escapeHtml(t('grp.th_action'))}</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+          ${histHtml}
+        </div>
       </div>
     `;
   }).join('');
