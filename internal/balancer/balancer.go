@@ -19,12 +19,12 @@ import (
 
 const (
 	windowSize            = 10
-	probeTimeout          = 7000 * time.Millisecond
+	probeTimeout          = 5000 * time.Millisecond
 	probeURL              = "http://www.gstatic.com/generate_204"
 	healthyMinSucc        = 0.90
 	healthyMaxLatMs       = 2000.0
 	degradedMinScoreDelta = 8.0
-	maxProbeParallel      = 2
+	maxProbeParallel      = 8
 )
 
 type ProbeSample struct {
@@ -104,12 +104,13 @@ type groupRuntime struct {
 // Engine periodically probes group members via Clash API, computes multi-dimensional health scores,
 // and hot-switches selector outbounds without dropping active connections.
 type Engine struct {
-	Mgr        *config.Manager
-	ClashAddr  string
-	ProbeFn    func(ctx context.Context, tag string) (int64, error)
-	SwitchFn   func(ctx context.Context, groupTag, memberTag string) error
-	QueryNowFn func(ctx context.Context, groupTag string) (string, error)
-	NowFn      func() time.Time
+	Mgr          *config.Manager
+	ClashAddr    string
+	ProbeFn      func(ctx context.Context, tag string) (int64, error)
+	SwitchFn     func(ctx context.Context, groupTag, memberTag string) error
+	QueryNowFn   func(ctx context.Context, groupTag string) (string, error)
+	NowFn        func() time.Time
+	RecheckDelay time.Duration
 
 	evalMu  sync.Mutex
 	mu      sync.Mutex
@@ -120,12 +121,13 @@ type Engine struct {
 
 func NewEngine(mgr *config.Manager, clashAddr string) *Engine {
 	e := &Engine{
-		Mgr:       mgr,
-		ClashAddr: clashAddr,
-		NowFn:     time.Now,
-		samples:   map[string][]ProbeSample{},
-		groups:    map[string]*groupRuntime{},
-		client:    &http.Client{Timeout: 9 * time.Second},
+		Mgr:          mgr,
+		ClashAddr:    clashAddr,
+		NowFn:        time.Now,
+		RecheckDelay: 1500 * time.Millisecond,
+		samples:      map[string][]ProbeSample{},
+		groups:       map[string]*groupRuntime{},
+		client:       &http.Client{Timeout: 6500 * time.Millisecond},
 	}
 	e.ProbeFn = e.clashProbeDelay
 	e.SwitchFn = e.clashSwitchSelector
@@ -156,9 +158,138 @@ func (e *Engine) Start(ctx context.Context) {
 	for {
 		select {
 		case <-ticker.C:
+			e.CheckActiveMembers(ctx)
 			e.EvaluateDue(ctx, false)
 		case <-ctx.Done():
 			return
+		}
+	}
+}
+
+// CheckActiveMembers runs a fast-path watchdog on every 15s tick for enabled groups not yet due
+// for a full member sweep. It probes only the active member of each group (~1-2s total); if an
+// active member fails, it performs one quick confirmation re-probe and immediately trips failover
+// without waiting for the next 60s full evaluation cycle.
+func (e *Engine) CheckActiveMembers(ctx context.Context) {
+	if e.Mgr == nil || e.ProbeFn == nil {
+		return
+	}
+	e.evalMu.Lock()
+	defer e.evalMu.Unlock()
+	ms := e.Mgr.LoadMeta()
+	if len(ms.Groups) == 0 {
+		return
+	}
+	now := e.now()
+
+	type watchItem struct {
+		group  config.ProxyGroupSpec
+		active string
+	}
+	var items []watchItem
+	activeSet := map[string]bool{}
+	var activeTags []string
+
+	e.mu.Lock()
+	for _, rawG := range ms.Groups {
+		g := rawG.Normalized()
+		if !g.IsEnabled() || len(g.Members) < 2 {
+			continue
+		}
+		rt := e.groups[g.Tag]
+		// If this group is already due for full EvaluateDue right now, let EvaluateDue handle it.
+		if rt == nil || rt.lastEvalAt.IsZero() || now.Sub(rt.lastEvalAt) >= time.Duration(g.IntervalSec)*time.Second {
+			continue
+		}
+		items = append(items, watchItem{group: g, active: g.Current})
+	}
+	e.mu.Unlock()
+
+	if len(items) == 0 {
+		return
+	}
+
+	for i := range items {
+		if e.QueryNowFn != nil {
+			if q, err := e.QueryNowFn(ctx, items[i].group.Tag); err == nil && q != "" {
+				items[i].active = q
+			}
+		}
+		act := items[i].active
+		if act != "" && act != "direct" && !activeSet[act] {
+			activeSet[act] = true
+			activeTags = append(activeTags, act)
+		}
+	}
+	if len(activeTags) == 0 {
+		return
+	}
+
+	e.probeMembers(ctx, activeTags)
+
+	// Identify active members that just failed and need immediate confirmation re-probe
+	recheckSet := map[string]bool{}
+	var recheckTags []string
+	var failedGroups []watchItem
+
+	e.mu.Lock()
+	for _, it := range items {
+		hist := e.samples[it.active]
+		if len(hist) == 0 || hist[len(hist)-1].OK {
+			continue
+		}
+		failedGroups = append(failedGroups, it)
+		mm := computeMetrics(it.active, hist, it.group.Strategy, it.group.FailThreshold)
+		if mm.ConsecFails < it.group.FailThreshold && !recheckSet[it.active] {
+			recheckSet[it.active] = true
+			recheckTags = append(recheckTags, it.active)
+		}
+	}
+	e.mu.Unlock()
+
+	if len(failedGroups) == 0 {
+		return
+	}
+
+	if len(recheckTags) > 0 {
+		if e.RecheckDelay > 0 {
+			select {
+			case <-time.After(e.RecheckDelay):
+			case <-ctx.Done():
+				return
+			}
+		}
+		e.probeMembers(ctx, recheckTags)
+	}
+
+	// For any group whose active member has now reached FailThreshold, ensure backups have fresh
+	// samples if needed and immediately fail over without waiting for the 60s cycle.
+	for _, it := range failedGroups {
+		e.mu.Lock()
+		mm := computeMetrics(it.active, e.samples[it.active], it.group.Strategy, it.group.FailThreshold)
+		hasHealthyBackup := false
+		for _, m := range it.group.Members {
+			if m == it.active {
+				continue
+			}
+			bm := computeMetrics(m, e.samples[m], it.group.Strategy, it.group.FailThreshold)
+			if bm.Score > 0 {
+				hasHealthyBackup = true
+				break
+			}
+		}
+		e.mu.Unlock()
+		if mm.ConsecFails >= it.group.FailThreshold {
+			if !hasHealthyBackup {
+				var backups []string
+				for _, m := range it.group.Members {
+					if m != it.active {
+						backups = append(backups, m)
+					}
+				}
+				e.probeMembers(ctx, backups)
+			}
+			e.evaluateSingleGroup(ctx, it.group)
 		}
 	}
 }
@@ -203,10 +334,20 @@ func (e *Engine) EvaluateDue(ctx context.Context, force bool) {
 		return
 	}
 
-	// Deduplicated parallel probing across all due group members
+	// Deduplicated parallel probing across all due group members, prioritizing active members first
 	memberList := make([]string, 0, len(neededMembers))
+	added := map[string]bool{}
+	for _, g := range targetGroups {
+		if g.Current != "" && neededMembers[g.Current] && !added[g.Current] {
+			added[g.Current] = true
+			memberList = append(memberList, g.Current)
+		}
+	}
 	for m := range neededMembers {
-		memberList = append(memberList, m)
+		if !added[m] {
+			added[m] = true
+			memberList = append(memberList, m)
+		}
 	}
 	e.probeMembers(ctx, memberList)
 
@@ -345,6 +486,10 @@ func (e *Engine) probeMembers(ctx context.Context, members []string) {
 			defer func() { <-sem }()
 
 			lat, err := e.ProbeFn(ctx, m)
+			if err != nil && isLocalClashRestartErr(err) {
+				// sing-box is transiently reloading Clash API on 127.0.0.1; skip recording as a node failure.
+				return
+			}
 			s := ProbeSample{
 				OK:        err == nil && lat >= 0,
 				LatencyMs: lat,
@@ -538,6 +683,15 @@ func appendEvent(hist []SwitchEvent, ev SwitchEvent) []SwitchEvent {
 		hist = hist[:12]
 	}
 	return hist
+}
+
+func isLocalClashRestartErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return (strings.Contains(msg, "127.0.0.1:") || strings.Contains(msg, "localhost:")) &&
+		(strings.Contains(msg, "connection refused") || strings.Contains(msg, "EOF"))
 }
 
 func (e *Engine) clashProbeDelay(ctx context.Context, tag string) (int64, error) {

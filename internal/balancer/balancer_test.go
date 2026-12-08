@@ -292,3 +292,76 @@ func TestLockedRegionBlocksMismatchAndTriggersImmediateDriftFailover(t *testing.
 		t.Fatalf("expected Node-2 to carry RegionMismatch=true & CountryCode=SG in snapshot: %#v", snap[0].MembersMetrics)
 	}
 }
+
+func TestActiveWatchdogFastFailoverAndClashRestartFilter(t *testing.T) {
+	m := setupTestGroupManager(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	var mu sync.Mutex
+	active := "Node-1"
+	nodeFail := map[string]bool{}
+	clashRestarting := false
+	switchCount := 0
+
+	eng := NewEngine(m, "")
+	eng.NowFn = func() time.Time { return now }
+	eng.RecheckDelay = 0
+	eng.QueryNowFn = func(ctx context.Context, groupTag string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return active, nil
+	}
+	eng.SwitchFn = func(ctx context.Context, groupTag, memberTag string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		active = memberTag
+		switchCount++
+		return nil
+	}
+	eng.ProbeFn = func(ctx context.Context, tag string) (int64, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if clashRestarting {
+			return 0, fmt.Errorf(`Get "http://127.0.0.1:9090/proxies/%s/delay": dial tcp 127.0.0.1:9090: connect: connection refused`, tag)
+		}
+		if nodeFail[tag] {
+			return 0, fmt.Errorf("HTTP 504: Timeout")
+		}
+		if tag == "Node-2" {
+			return 180, nil
+		}
+		return 250, nil
+	}
+
+	// 1. Initial full evaluation establishes healthy baseline on Node-1, Node-2, Node-3
+	eng.EvaluateDue(context.Background(), true)
+	if active != "Node-1" {
+		t.Fatalf("expected Node-1 active initially, got %s", active)
+	}
+
+	// 2. Transient local Clash API restart (127.0.0.1:9090 connection refused) MUST NOT count as node failure
+	mu.Lock()
+	clashRestarting = true
+	mu.Unlock()
+	now = now.Add(15 * time.Second)
+	eng.CheckActiveMembers(context.Background())
+	if active != "Node-1" || switchCount != 0 {
+		t.Fatalf("expected Clash API restart ignored without switching, got active=%s switches=%d", active, switchCount)
+	}
+	snap := eng.Snapshot(context.Background())
+	if snap[0].MembersMetrics[0].ConsecFails != 0 {
+		t.Fatalf("expected 0 ConsecFails after local Clash API restart, got %d", snap[0].MembersMetrics[0].ConsecFails)
+	}
+
+	// 3. Only 15s later (still well inside 60s full interval), Node-1 genuinely dies ->
+	// CheckActiveMembers probes Node-1, confirms with 1 quick re-check, and immediately fails over to Node-2!
+	mu.Lock()
+	clashRestarting = false
+	nodeFail["Node-1"] = true
+	mu.Unlock()
+	now = now.Add(15 * time.Second) // 30s since lastEval (< 60s interval)
+	eng.CheckActiveMembers(context.Background())
+	if active != "Node-2" || switchCount != 1 {
+		t.Fatalf("expected fast-path watchdog failover to Node-2 within 15s tick, got active=%s switches=%d", active, switchCount)
+	}
+}
