@@ -2734,7 +2734,9 @@ function renderUpdateInfo(u) {
   }
   if (notesBox) {
     if (u.release_notes) {
-      const lang = typeof getLang === 'function' ? getLang() : 'zh';
+      const lang = (window.I18N && typeof window.I18N.getLang === 'function')
+        ? window.I18N.getLang()
+        : (document.documentElement.lang === 'en' ? 'en' : 'zh');
       const localized = extractLangReleaseNotes(u.release_notes, lang);
       notesBox.innerHTML = renderReleaseNotesMarkdown(localized);
       notesBox.classList.remove('hidden');

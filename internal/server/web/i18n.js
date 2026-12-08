@@ -1349,5 +1349,6 @@
 
   global.I18N = { DICT, getLang, setLang, t, applyI18nDOM, fmtLocaleTime, fmtLocaleDateTime };
   global.t = t;
+  global.getLang = getLang;
   global.setLang = setLang;
 })(window);
