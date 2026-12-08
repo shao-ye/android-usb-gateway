@@ -134,6 +134,7 @@
               <th data-i18n="nodes.th_tag">节点名称 (tag)</th>
               <th data-i18n="nodes.th_proto">协议类型</th>
               <th data-i18n="nodes.th_addr">服务器地址</th>
+              <th data-i18n="nodes.th_detour">前置代理 (链式)</th>
               <th data-i18n="nodes.th_port">多端口映射 (mixed)</th>
               <th data-i18n="nodes.th_probe">连通性 / 延迟</th>
               <th data-i18n="nodes.th_action">操作</th>
@@ -388,8 +389,12 @@
   <div id="importModal" class="modal hidden">
     <div class="modal-card">
       <h3 data-i18n="mod.import_title">批量导入代理链接</h3>
-      <p class="hint" data-i18n-html="mod.import_hint">支持每行一条 <code>vless://</code>（含 <code>xhttp</code>）、<code>vmess://</code>、<code>trojan://</code>、<code>ss://</code>、<code>hysteria2://</code>、<code>tuic://</code> 链接：</p>
-      <textarea id="importText" rows="7" placeholder="vless://...&#10;vmess://...&#10;trojan://...&#10;ss://...&#10;hysteria2://...&#10;tuic://..."></textarea>
+      <p class="hint" data-i18n-html="mod.import_hint">支持每行一条 <code>vless://</code>（含 <code>xhttp</code>）、<code>vmess://</code>、<code>trojan://</code>、<code>ss://</code>、<code>hysteria2://</code>、<code>tuic://</code>、<code>http://</code>、<code>https://</code>、<code>socks5://</code> 链接：</p>
+      <textarea id="importText" rows="7" placeholder="vless://...&#10;vmess://...&#10;trojan://...&#10;ss://...&#10;hysteria2://...&#10;tuic://...&#10;http://token@host:port#住宅节点&#10;socks5://user:pass@host:port#S5节点"></textarea>
+      <div class="form-row" style="margin:8px 0">
+        <label data-i18n="mod.import_detour">统一前置代理（可选，链式代理如住宅 HTTP/SOCKS5）</label>
+        <select id="importDetourSelect"></select>
+      </div>
       <label class="chk"><input type="checkbox" id="importReplace" checked /> <span data-i18n="mod.import_replace">同名节点覆盖更新（同批次重名自动编号）</span></label>
       <label class="chk"><input type="checkbox" id="importAutoPort" checked /> <span data-i18n="mod.import_autoport">自动分配独立端口（20001 起）</span></label>
       <div class="modal-foot">

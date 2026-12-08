@@ -50,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/nodes/delete", s.handleDeleteNode)
 	mux.HandleFunc("/api/nodes/test", s.handleTestNode)
 	mux.HandleFunc("/api/nodes/port", s.handleNodePort)
+	mux.HandleFunc("/api/nodes/detour", s.handleNodeDetour)
 	mux.HandleFunc("/api/nodes/auto-ports", s.handleAutoPorts)
 	mux.HandleFunc("/api/groups", s.handleGetGroups)
 	mux.HandleFunc("/api/groups/save", s.handleSaveGroup)
@@ -414,6 +415,7 @@ func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
 		Apply    bool   `json:"apply"`
 		Replace  bool   `json:"replace"`
 		AutoPort bool   `json:"auto_port"`
+		Detour   string `json:"detour"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -427,6 +429,13 @@ func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, 400, msg)
 		return
+	}
+	if detour := strings.TrimSpace(req.Detour); detour != "" {
+		for i := range nodes {
+			if nodes[i].XrayOutbound == nil && nodes[i].Outbound != nil {
+				nodes[i].Outbound["detour"] = detour
+			}
+		}
 	}
 	if req.Apply {
 		if err := s.Mgr.UpsertNodesEx(nodes, req.Ports, req.Replace, req.AutoPort); err != nil {
@@ -503,6 +512,26 @@ func (s *Server) handleTestNode(w http.ResponseWriter, r *http.Request) {
 	}
 	res := s.Mgr.TestOutbound(req.Tag)
 	writeJSON(w, 200, res)
+}
+
+func (s *Server) handleNodeDetour(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, "method not allowed")
+		return
+	}
+	var req struct {
+		Tag    string `json:"tag"`
+		Detour string `json:"detour"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.Mgr.SetOutboundDetour(req.Tag, req.Detour); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "tag": req.Tag, "detour": strings.TrimSpace(req.Detour)})
 }
 
 func (s *Server) handleNodePort(w http.ResponseWriter, r *http.Request) {

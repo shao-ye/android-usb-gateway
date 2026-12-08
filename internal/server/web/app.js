@@ -668,6 +668,23 @@ function renderProbeHtml(res) {
   return `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(errTxt + tsLine)}">${escapeHtml(errTxt)}</span>${tsMeta}`;
 }
 
+function detourOptions(curTag, selected) {
+  const opts = [`<option value="" ${!selected ? 'selected' : ''}>${escapeHtml(t('nodes.detour_none'))}</option>`];
+  const seen = new Set();
+  for (const o of state.outbounds) {
+    if (!o.tag || o.tag === curTag || o.tag === 'direct' || o.type === 'block' || o.type === 'dns') continue;
+    seen.add(o.tag);
+    const label = o.tag === 'cellular-direct'
+      ? t('common.cellular_direct')
+      : (o.type === 'selector' ? t('common.proxy_group') : (state.xrayNodes[o.tag] ? state.xrayNodes[o.tag].protocol : o.type));
+    opts.push(`<option value="${escapeHtml(o.tag)}" ${o.tag === selected ? 'selected' : ''}>${escapeHtml(o.tag)} (${escapeHtml(label)})</option>`);
+  }
+  if (selected && !seen.has(selected)) {
+    opts.push(`<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)}</option>`);
+  }
+  return opts.join('');
+}
+
 function renderNodes() {
   const tb = document.getElementById('nodesBody');
   const hostIP = '192.168.42.129';
@@ -676,7 +693,8 @@ function renderNodes() {
     const grpIdx = o.type === 'selector' ? (state.groups || []).findIndex(g => g.tag === o.tag) : -1;
     const grp = grpIdx >= 0 ? state.groups[grpIdx] : null;
     const isCell = o.tag === 'cellular-direct';
-    const proto = isCell ? t('common.cellular_direct') : (xinfo && xinfo.protocol ? xinfo.protocol : (o.type === 'selector' ? t('common.proxy_group') : o.type));
+    const isHTTPS = o.type === 'http' && o.tls && o.tls.enabled;
+    const proto = isCell ? t('common.cellular_direct') : (xinfo && xinfo.protocol ? xinfo.protocol : (o.type === 'selector' ? t('common.proxy_group') : (isHTTPS ? 'https' : o.type)));
     let addr = xinfo && xinfo.server ? `${xinfo.server}:${xinfo.port || ''}` : (o.server ? `${o.server}:${o.server_port || ''}` : (o.bind_interface ? `iface: ${o.bind_interface}` : '-'));
     if (o.type === 'selector') {
       const cur = grp ? (grp.effective_current || grp.current || '-') : (o.default || '-');
@@ -685,6 +703,11 @@ function renderNodes() {
     }
     const locked = o.type === 'direct' || o.type === 'block' || o.type === 'selector' || o.type === 'urltest';
     const allowPort = o.type !== 'block' && o.type !== 'urltest';
+    const allowDetour = !locked && !xinfo;
+    const curDetour = (o.detour || '').trim();
+    const detourHtml = !allowDetour
+      ? (xinfo ? `<span class="hint" title="${escapeHtml(t('nodes.detour_xray_tip'))}">${escapeHtml(t('nodes.detour_relay_only'))}</span>` : '<span class="hint">-</span>')
+      : `<select style="width:144px" onchange="saveNodeDetour('${escapeHtml(o.tag)}', this.value)">${detourOptions(o.tag, curDetour)}</select>${curDetour ? `<span class="sub-meta" style="color:var(--accent)">⛓ ${escapeHtml(t('nodes.detour_via', { via: curDetour }))}</span>` : ''}`;
     const port = state.ports[o.tag] || 0;
     const portHtml = !allowPort ? '<span class="hint">-</span>' : `
       <div style="display:flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap">
@@ -698,12 +721,13 @@ function renderNodes() {
     const editBtn = grpIdx >= 0
       ? `<button class="btn secondary sm" onclick="openGroupModal(${grpIdx})">${escapeHtml(t('common.edit'))}</button>`
       : `<button class="btn secondary sm" onclick="openNodeEditor(${idx})">${escapeHtml(t('common.edit'))}</button>`;
-    const protoCls = isCell ? 'info' : (xinfo || grpIdx >= 0 ? 'ok' : '');
+    const protoCls = isCell ? 'info' : (xinfo || grpIdx >= 0 ? 'ok' : (o.type === 'http' || o.type === 'socks' ? 'warn' : ''));
     return `
       <tr>
         <td><b class="ellipsis ellipsis-tag" title="${escapeHtml(o.tag)}">${escapeHtml(o.tag)}</b></td>
         <td><span class="badge ${protoCls}">${escapeHtml(proto)}</span></td>
         <td><code class="ellipsis ellipsis-addr" title="${escapeHtml(addr)}">${escapeHtml(addr)}</code></td>
+        <td>${detourHtml}</td>
         <td>${portHtml}</td>
         <td id="probe-${idx}">${probeHtml}</td>
         <td class="actions-nowrap">
@@ -714,6 +738,23 @@ function renderNodes() {
       </tr>
     `;
   }).join('');
+}
+
+async function saveNodeDetour(tag, detour) {
+  try {
+    await withLoading(t('nodes.detour_loading', { tag }), async () => {
+      await api('/api/nodes/detour', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tag, detour })
+      });
+      await refreshAll();
+    });
+    toast(detour ? t('nodes.detour_set_ok', { tag, via: detour }) : t('nodes.detour_clear_ok', { tag }));
+  } catch (e) {
+    toast(e.message, true);
+    renderNodes();
+  }
 }
 
 async function saveNodePort(tag, idx) {
@@ -955,6 +996,8 @@ async function saveRules() {
 
 function openImportModal() {
   document.getElementById('importText').value = '';
+  const detourSel = document.getElementById('importDetourSelect');
+  if (detourSel) detourSel.innerHTML = detourOptions('', '');
   document.getElementById('importModal').classList.remove('hidden');
 }
 
@@ -964,11 +1007,13 @@ async function submitImport() {
     const replace = document.getElementById('importReplace').checked;
     const autoPortEl = document.getElementById('importAutoPort');
     const auto_port = autoPortEl ? autoPortEl.checked : false;
+    const detourEl = document.getElementById('importDetourSelect');
+    const detour = detourEl ? (detourEl.value || '') : '';
     const res = await withLoading(t('nodes.import_loading'), async () => {
       const r = await api('/api/nodes/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ links, apply: true, replace, auto_port })
+        body: JSON.stringify({ links, apply: true, replace, auto_port, detour })
       });
       closeModals();
       await refreshAll();

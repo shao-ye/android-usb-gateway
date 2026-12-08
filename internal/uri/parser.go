@@ -48,7 +48,7 @@ func ParseLinksEx(raw string) ([]ParsedNode, []string) {
 	return out, errs
 }
 
-// ParseLink parses a single vless://, vmess://, trojan://, ss://, hysteria2://, hy2://, or tuic:// link.
+// ParseLink parses a single vless://, vmess://, trojan://, ss://, hysteria2://, hy2://, tuic://, http://, https://, socks://, socks5://, or socks5h:// link.
 func ParseLink(link string) (map[string]any, error) {
 	n, err := ParseLinkEx(link)
 	if err != nil {
@@ -60,19 +60,26 @@ func ParseLink(link string) (map[string]any, error) {
 // ParseLinkEx parses a single share URI into a ParsedNode supporting both sing-box and xray-xhttp.
 func ParseLinkEx(link string) (ParsedNode, error) {
 	link = strings.TrimSpace(link)
+	lower := strings.ToLower(link)
 	switch {
-	case strings.HasPrefix(link, "vless://"):
+	case strings.HasPrefix(lower, "vless://"):
 		return parseVLESS(link)
-	case strings.HasPrefix(link, "vmess://"):
+	case strings.HasPrefix(lower, "vmess://"):
 		return parseVMess(link)
-	case strings.HasPrefix(link, "trojan://"):
+	case strings.HasPrefix(lower, "trojan://"):
 		return parseTrojan(link)
-	case strings.HasPrefix(link, "ss://"):
+	case strings.HasPrefix(lower, "ss://"):
 		return parseSS(link)
-	case strings.HasPrefix(link, "hysteria2://"), strings.HasPrefix(link, "hy2://"):
+	case strings.HasPrefix(lower, "hysteria2://"), strings.HasPrefix(lower, "hy2://"):
 		return parseHysteria2(link)
-	case strings.HasPrefix(link, "tuic://"):
+	case strings.HasPrefix(lower, "tuic://"):
 		return parseTUIC(link)
+	case strings.HasPrefix(lower, "http://"):
+		return parseHTTP(link, false)
+	case strings.HasPrefix(lower, "https://"):
+		return parseHTTP(link, true)
+	case strings.HasPrefix(lower, "socks://"), strings.HasPrefix(lower, "socks5://"), strings.HasPrefix(lower, "socks5h://"):
+		return parseSOCKS(link)
 	default:
 		return ParsedNode{}, fmt.Errorf("不支持的协议链接")
 	}
@@ -651,4 +658,119 @@ func parseTUIC(link string) (ParsedNode, error) {
 		"tls":                tls,
 	}
 	return ParsedNode{Outbound: ob, Protocol: "tuic", Server: host, ServerPort: port}, nil
+}
+
+func parseHTTP(link string, useTLS bool) (ParsedNode, error) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return ParsedNode{}, fmt.Errorf("HTTP 代理 URL 解析失败: %w", err)
+	}
+	host := u.Hostname()
+	defPort := 80
+	if useTLS {
+		defPort = 443
+	}
+	port, err := parsePort(u.Port(), defPort)
+	if err != nil || host == "" {
+		return ParsedNode{}, fmt.Errorf("HTTP 代理参数不完整")
+	}
+	prefix := "HTTP"
+	if useTLS {
+		prefix = "HTTPS"
+	}
+	tag := decodeFrag(u, fmt.Sprintf("%s-%s:%d", prefix, host, port))
+	ob := map[string]any{
+		"type":        "http",
+		"tag":         tag,
+		"server":      host,
+		"server_port": port,
+	}
+	if u.User != nil {
+		user := u.User.Username()
+		pass, hasPass := u.User.Password()
+		if user != "" {
+			ob["username"] = user
+			if hasPass || pass != "" {
+				ob["password"] = pass
+			} else {
+				ob["password"] = ""
+			}
+		}
+	}
+	if p := strings.TrimSpace(u.Path); p != "" && p != "/" {
+		ob["path"] = p
+	}
+	q := u.Query()
+	if useTLS || isTruthy(q.Get("tls")) {
+		tls := map[string]any{"enabled": true}
+		if sni := strings.TrimSpace(q.Get("sni")); sni != "" {
+			tls["server_name"] = sni
+		}
+		if isTruthy(q.Get("insecure")) || isTruthy(q.Get("allowInsecure")) {
+			tls["insecure"] = true
+		}
+		ob["tls"] = tls
+	}
+	return ParsedNode{Outbound: ob, Protocol: "http", Server: host, ServerPort: port}, nil
+}
+
+func parseSOCKS(link string) (ParsedNode, error) {
+	raw := strings.TrimSpace(link)
+	idx := strings.Index(raw, "://")
+	if idx < 0 {
+		return ParsedNode{}, fmt.Errorf("SOCKS URL 格式错误")
+	}
+	rest := raw[idx+3:]
+	fragment := ""
+	if hIdx := strings.Index(rest, "#"); hIdx >= 0 {
+		fragment = rest[hIdx+1:]
+		rest = rest[:hIdx]
+	}
+	// Support socks://BASE64(user:pass@host:port)#tag format (used by some proxy providers).
+	if !strings.Contains(rest, ":") && !strings.Contains(rest, "@") {
+		if dec, err := decodeBase64Flexible(rest); err == nil && strings.Contains(string(dec), ":") {
+			raw = "socks5://" + string(dec)
+			if fragment != "" {
+				raw += "#" + fragment
+			}
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ParsedNode{}, fmt.Errorf("SOCKS URL 解析失败: %w", err)
+	}
+	host := u.Hostname()
+	port, err := parsePort(u.Port(), 1080)
+	if err != nil || host == "" {
+		return ParsedNode{}, fmt.Errorf("SOCKS 参数不完整")
+	}
+	tag := decodeFrag(u, fmt.Sprintf("SOCKS5-%s:%d", host, port))
+	ob := map[string]any{
+		"type":        "socks",
+		"tag":         tag,
+		"server":      host,
+		"server_port": port,
+		"version":     "5",
+	}
+	if u.User != nil {
+		user := u.User.Username()
+		pass, hasPass := u.User.Password()
+		// Support socks://BASE64(user:pass)@host:port#tag (v2rayN / Shadowrocket style).
+		if !hasPass && user != "" {
+			if dec, err := decodeBase64Flexible(user); err == nil {
+				if parts := strings.SplitN(string(dec), ":", 2); len(parts) == 2 && parts[0] != "" {
+					user, pass, hasPass = parts[0], parts[1], true
+				}
+			}
+		}
+		if user != "" {
+			ob["username"] = user
+			if hasPass || pass != "" {
+				ob["password"] = pass
+			} else {
+				ob["password"] = ""
+			}
+		}
+	}
+	return ParsedNode{Outbound: ob, Protocol: "socks", Server: host, ServerPort: port}, nil
 }

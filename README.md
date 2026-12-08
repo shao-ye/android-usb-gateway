@@ -50,6 +50,9 @@
 - **SIM 卡 4G 双线原生直连 + 防偷跑硬锁（`v1.4.0` 新增）**：
   - **家里 Wi-Fi + 手机卡 4G 双线并发**：在面板一键启用 `cellular-direct` 出口，同时保持 `wlan0` 与蜂窝 `rmnet_data*` 双在线，既可直接分配给热点设备拿运营商原生 4G IP，也可一键分配独立 `SOCKS5/HTTP` 多端口供指纹浏览器独占原生 4G 住宅 IP，并支持面板 **「重连 4G 换 IP」**（不掉电脑 Wi-Fi）。
   - **双保险防偷跑流量**：启用「硬锁主机仅走 Wi-Fi」后，所有常规代理、直连与 Xray 出站均硬绑定 `wlan0`，同时内核 `FORWARD` 链拦截 `rndis0/热点 → rmnet_data+`，即使家里断网，主机也绝不偷跑 1 字节手机卡流量。
+- **链式代理（`detour` 前置中转）+ 住宅 `HTTP/HTTPS/SOCKS5` 链接导入（`v1.4.2` 新增）**：
+  - **一键导入住宅/家宽代理**：批量导入全面支持 `http://`（含无密码 Token 鉴权）、`https://`、`socks://`、`socks5://`、`socks5h://`（含 Base64 凭据），并可在导入时一键统一指定前置代理。
+  - **全链路链式代理与防坑保护**：节点列表可直接为任意落地节点指定前置中转（支持常规节点、Xray `vless-xhttp` 节点、**智能代理组自动故障转移**或 `cellular-direct` 4G 手机卡）；自动处理 `bind_interface` 互斥防偷跑、成环检测、删前置自动清理、`HTTP` 代理 DoH `443` 解析与端到端真实测速。
 - **单机多端口独立出口（Mixed：SOCKS5 + HTTP，免本机代理软件）**：
   - 在「节点管理」中可为**任意节点、智能代理组或 `direct` 直连**一键自动分配（`20001+`）或自定义独立监听端口，**同一端口同时兼容 SOCKS5 与 HTTP 协议**，点击「复制」即可直填使用。
   - **与全局透明代理并行互不干扰**：电脑默认流量继续走 USB `TPROXY` 分流，而 BitBrowser / AdsPower / HubStudio 等指纹浏览器各窗口、虚拟机或脚本只需填入 `192.168.42.129:对应端口` 即可各自独占不同出口 IP，无需在电脑上运行任何代理软件。
@@ -314,6 +317,9 @@ npx wrangler deploy
 - **SIM 4G Cellular Dual-WAN Direct Egress & Anti-Leak Wi-Fi Lock (New in `v1.4.0`)**:
   - **Concurrent Home Wi-Fi + SIM 4G**: Enable `cellular-direct` in one click to keep both `wlan0` and cellular `rmnet_data*` online simultaneously — assign native carrier 4G IPs to hotspot clients or bind a dedicated `SOCKS5/HTTP` mixed port for antidetect browser profiles, plus **1-click Rotate 4G IP** without dropping the host PC's Wi-Fi.
   - **Dual-Layer Zero-Leak Protection**: With **Lock host to Wi-Fi only** enabled, all regular proxies, `direct`, and Xray outbounds hard-bind to `wlan0` while kernel `FORWARD` drops `rndis0/hotspot → rmnet_data+`, guaranteeing zero cellular fallback even if home Wi-Fi goes down.
+- **Chained Proxying (`detour` Dialer Relay) & Residential `HTTP/HTTPS/SOCKS5` URI Import (New in `v1.4.2`)**:
+  - **1-Click Residential Proxy Import**: Batch URI import now supports `http://` (including token-only auth with empty password), `https://`, `socks://`, `socks5://`, and `socks5h://` (including Base64 credentials), with an optional batch-wide upstream relay selector.
+  - **Full-Stack Relay Chaining & Guardrails**: Assign an upstream relay (`detour`) per landing node directly in the Nodes table — supporting regular nodes, Xray `vless-xhttp` relays, **Smart Proxy Groups with auto-failover**, or `cellular-direct` 4G — with automatic `bind_interface` conflict stripping, cycle detection, cascade cleanup on deletion, DoH (`:443`) DNS resolution for HTTP proxies, and end-to-end latency/IP probing.
 - **Per-Node & Per-Group Multi-Port Egress (`mixed` SOCKS5 + HTTP, Zero Desktop Client)**:
   - Assign a dedicated `mixed` port (`20001+`, one-click auto-assign or custom) to **any node, smart proxy group, or `direct`** — each port speaks both SOCKS5 and HTTP simultaneously and binds exclusively to the USB subnet (`192.168.42.129`) & loopback.
   - Runs **in parallel with USB `TPROXY`** without interfering with system-wide routing: ideal for **antidetect browsers** (BitBrowser, AdsPower, HubStudio — one unique egress IP per profile with zero desktop proxy client), VMs, or CLI tools (`curl -x socks5h://192.168.42.129:20001 https://ip.sb`).

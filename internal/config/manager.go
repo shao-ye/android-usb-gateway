@@ -546,8 +546,153 @@ func (m *Manager) DeleteOutbound(tag string) error {
 			}
 		}
 	}
+	for _, ob := range filtered {
+		if d, _ := ob["detour"].(string); strings.TrimSpace(d) == tag {
+			delete(ob, "detour")
+		}
+	}
 	cfg["outbounds"] = filtered
 	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// SetOutboundDetour sets or clears the dialer proxy ("detour") on a single outbound for chained proxying.
+func (m *Manager) SetOutboundDetour(tag, detour string) error {
+	tag = strings.TrimSpace(tag)
+	detour = strings.TrimSpace(detour)
+	if tag == "" {
+		return fmt.Errorf("节点名称不能为空")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, err := m.loadRawUnlocked()
+	if err != nil {
+		return err
+	}
+	ms := m.loadMetaUnlocked()
+	obs := extractOutboundList(cfg)
+	var target map[string]any
+	for _, ob := range obs {
+		if t, _ := ob["tag"].(string); t == tag {
+			target = ob
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("未找到节点: %s", tag)
+	}
+	tp, _ := target["type"].(string)
+	if tag == "direct" || tag == CellularOutboundTag || tp == "direct" || tp == "block" || tp == "dns" || tp == "selector" || tp == "urltest" {
+		return fmt.Errorf("节点 %s（%s）不支持设置前置代理", tag, tp)
+	}
+	if _, isXray := ms.XrayNodes[tag]; isXray {
+		return fmt.Errorf("Xray 承载节点 %s 暂不支持作为链式落地节点（可作为前置节点使用）", tag)
+	}
+	if detour == "" {
+		delete(target, "detour")
+	} else {
+		target["detour"] = detour
+		delete(target, "bind_interface")
+	}
+	cfg["outbounds"] = obs
+	return m.applyConfigWithSyncUnlocked(cfg, ms)
+}
+
+// validateAndSanitizeDetours verifies all outbound detour references exist, are allowed, have no cycles,
+// and never conflict with bind_interface (which sing-box rejects alongside detour).
+func validateAndSanitizeDetours(obs []map[string]any, xrayNodes map[string]XrayNodeSpec) error {
+	byTag := map[string]map[string]any{}
+	for _, ob := range obs {
+		if t, _ := ob["tag"].(string); t != "" {
+			byTag[t] = ob
+		}
+	}
+	for _, ob := range obs {
+		tag, _ := ob["tag"].(string)
+		rawDetour, hasDetour := ob["detour"]
+		if !hasDetour {
+			continue
+		}
+		detour, _ := rawDetour.(string)
+		detour = strings.TrimSpace(detour)
+		if detour == "" {
+			delete(ob, "detour")
+			continue
+		}
+		ob["detour"] = detour
+		tp, _ := ob["type"].(string)
+		if tag == "direct" || tag == CellularOutboundTag || tp == "direct" || tp == "block" || tp == "dns" || tp == "selector" || tp == "urltest" {
+			return fmt.Errorf("节点 %s（%s）不支持配置 detour 前置代理", tag, tp)
+		}
+		if _, isXray := xrayNodes[tag]; isXray {
+			return fmt.Errorf("Xray 节点 %s 暂不支持配置 detour 前置代理（可作为其他节点的前置代理）", tag)
+		}
+		if detour == tag {
+			return fmt.Errorf("节点 %s 的前置代理不能指向自身", tag)
+		}
+		up, ok := byTag[detour]
+		if !ok {
+			return fmt.Errorf("节点 %s 指向的前置代理 %q 不存在", tag, detour)
+		}
+		upType, _ := up["type"].(string)
+		if upType == "block" || upType == "dns" {
+			return fmt.Errorf("节点 %s 的前置代理不能为 %s（%s）", tag, detour, upType)
+		}
+		// sing-box forbids bind_interface together with detour on the same outbound.
+		delete(ob, "bind_interface")
+	}
+
+	// Cycle detection (following both direct detour edges and selector/urltest member edges).
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	color := map[string]int{}
+	var dfs func(cur string) error
+	dfs = func(cur string) error {
+		color[cur] = visiting
+		ob := byTag[cur]
+		if ob != nil {
+			if d, _ := ob["detour"].(string); d != "" {
+				if color[d] == visiting {
+					return fmt.Errorf("检测到链式代理循环引用: %s -> %s", cur, d)
+				}
+				if color[d] == unvisited {
+					if err := dfs(d); err != nil {
+						return err
+					}
+				}
+			}
+			tp, _ := ob["type"].(string)
+			if tp == "selector" || tp == "urltest" {
+				for _, mem := range extractStringSlice(ob["outbounds"]) {
+					if byTag[mem] == nil {
+						continue
+					}
+					if color[mem] == visiting {
+						return fmt.Errorf("检测到链式代理与代理组循环引用: %s -> %s", cur, mem)
+					}
+					if color[mem] == unvisited {
+						if err := dfs(mem); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		color[cur] = visited
+		return nil
+	}
+	for _, ob := range obs {
+		tag, _ := ob["tag"].(string)
+		if tag == "" || color[tag] != unvisited {
+			continue
+		}
+		if err := dfs(tag); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SaveGroup creates or updates a custom selector proxy group and syncs it into sing-box outbounds.
@@ -711,6 +856,11 @@ func (m *Manager) DeleteGroup(tag string) error {
 			if ob, _ := rm["outbound"].(string); ob == tag {
 				rm["outbound"] = fallback
 			}
+		}
+	}
+	for _, ob := range filtered {
+		if d, _ := ob["detour"].(string); strings.TrimSpace(d) == tag {
+			delete(ob, "detour")
 		}
 	}
 	cfg["outbounds"] = filtered
@@ -1799,11 +1949,18 @@ func syncCellularOutbounds(cfg map[string]any, ms *MetaStore) {
 			// Always rebuild the single managed cellular-direct entry right after "direct" below.
 			continue
 		}
-		// Never bind local/meta outbounds or Xray loopback socks bridges to wlan0.
+		// Never bind local/meta outbounds, Xray loopback socks bridges, or chained (detour) outbounds to wlan0.
 		if tp != "selector" && tp != "urltest" && tp != "block" && tp != "dns" {
 			srv, _ := ob["server"].(string)
+			detourVal, _ := ob["detour"].(string)
+			if !ms.Cellular.Enabled && strings.TrimSpace(detourVal) == CellularOutboundTag {
+				delete(ob, "detour")
+				detourVal = ""
+			}
 			_, isXrayBridge := ms.XrayNodes[tag]
-			if tp == "socks" && (isLoopbackHost(srv) || isXrayBridge) {
+			if strings.TrimSpace(detourVal) != "" {
+				delete(ob, "bind_interface")
+			} else if tp == "socks" && (isLoopbackHost(srv) || isXrayBridge) {
 				delete(ob, "bind_interface")
 			} else if lockWiFi {
 				ob["bind_interface"] = "wlan0"
@@ -1985,6 +2142,10 @@ func (m *Manager) applyConfigWithSyncUnlocked(cfg map[string]any, ms MetaStore) 
 	syncCellularOutbounds(cfg, &ms)
 	syncProxyGroups(cfg, &ms)
 	obs = extractOutboundList(cfg)
+	if err := validateAndSanitizeDetours(obs, ms.XrayNodes); err != nil {
+		return err
+	}
+	cfg["outbounds"] = obs
 	obByTag := map[string]map[string]any{}
 	for _, ob := range obs {
 		if t, _ := ob["tag"].(string); t != "" {
@@ -2487,6 +2648,7 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 		return
 	}
 	validTags := map[string]bool{}
+	obTypeByTag := map[string]string{}
 	firstProxy := ""
 	for _, ob := range obs {
 		tag, _ := ob["tag"].(string)
@@ -2495,6 +2657,7 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 			continue
 		}
 		validTags[tag] = true
+		obTypeByTag[tag] = tp
 		if firstProxy == "" && tp != "direct" && tp != "block" && tp != "selector" && tp != "urltest" {
 			firstProxy = tag
 		}
@@ -2579,14 +2742,24 @@ func syncDNSDetour(cfg map[string]any, obs []map[string]any, cell CellularConfig
 			return existing
 		}
 		srvTag := managedDNSServerPrefix + ob
-		clone := map[string]any{
-			"type":   "tcp",
-			"server": "8.8.8.8",
-		}
-		if remoteSrv != nil {
-			clone = map[string]any{}
-			for k, v := range remoteSrv {
-				clone[k] = v
+		var clone map[string]any
+		if obTypeByTag[ob] == "http" {
+			// Many residential HTTP proxies block TCP CONNECT on port 53; use DoH over TCP 443 instead.
+			clone = map[string]any{
+				"type":        "https",
+				"server":      "1.1.1.1",
+				"server_port": 443,
+			}
+		} else {
+			clone = map[string]any{
+				"type":   "tcp",
+				"server": "8.8.8.8",
+			}
+			if remoteSrv != nil {
+				clone = map[string]any{}
+				for k, v := range remoteSrv {
+					clone[k] = v
+				}
 			}
 		}
 		clone["tag"] = srvTag
@@ -2850,7 +3023,12 @@ func (m *Manager) TestOutbound(tag string) (res TestResult) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
 
+	targetType, _ := target["type"].(string)
 	remoteSrv := map[string]any{"type": "tcp", "tag": "dns-probe", "server": "8.8.8.8"}
+	if targetType == "http" {
+		// Residential HTTP proxies commonly allow CONNECT on 443 but block port 53.
+		remoteSrv = map[string]any{"type": "https", "tag": "dns-probe", "server": "1.1.1.1", "server_port": 443}
+	}
 	dnsFinal := "dns-probe"
 	if tag == "direct" {
 		dnsFinal = "dns-direct"
@@ -2877,13 +3055,17 @@ func (m *Manager) TestOutbound(tag string) (res TestResult) {
 			"final":                   tag,
 		},
 	}
-	if tp, _ := target["type"].(string); tp == "selector" || tp == "urltest" {
-		if tp == "selector" {
-			ms := m.LoadMeta()
-			for _, g := range ms.Groups {
-				if g.Tag == tag && g.Current != "" {
-					target["default"] = g.Current
-					break
+	detourTag, _ := target["detour"].(string)
+	if targetType == "selector" || targetType == "urltest" || strings.TrimSpace(detourTag) != "" {
+		ms := m.LoadMeta()
+		for _, ob := range obs {
+			if obType, _ := ob["type"].(string); obType == "selector" {
+				obTag, _ := ob["tag"].(string)
+				for _, g := range ms.Groups {
+					if g.Tag == obTag && g.Current != "" {
+						ob["default"] = g.Current
+						break
+					}
 				}
 			}
 		}

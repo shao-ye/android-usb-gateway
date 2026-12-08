@@ -53,3 +53,31 @@ hysteria2://pw@203.0.113.10:6583?sni=www.bing.com&alpn=h3&insecure=0&pinSHA256=a
 		t.Fatalf("expected pinSHA256 to enable insecure fallback, got %#v", tlsMap)
 	}
 }
+
+func TestParseHTTPHTTPSAndSOCKS(t *testing.T) {
+	input := `
+http://TOKEN123456@by-us-fmt-5-edge-3.bringyour.com:7154#UR-ATT-OklahomaCity
+https://alice:secret@proxy.example.com:8443?sni=edge.example.com&insecure=1#HTTPS-Edge
+socks5://bob:pw99@socks.example.com:1080#S5-Direct
+socks://dXNlcjE6cGFzczE=@socks2.example.com:1081#S5-B64User
+`
+	nodes, errs := ParseLinksEx(input)
+	if len(errs) != 0 || len(nodes) != 4 {
+		t.Fatalf("unexpected parse result nodes=%d errs=%v", len(nodes), errs)
+	}
+	if nodes[0].Outbound["type"] != "http" || nodes[0].Outbound["tag"] != "UR-ATT-OklahomaCity" ||
+		nodes[0].Outbound["server"] != "by-us-fmt-5-edge-3.bringyour.com" || nodes[0].Outbound["server_port"] != 7154 ||
+		nodes[0].Outbound["username"] != "TOKEN123456" || nodes[0].Outbound["password"] != "" {
+		t.Fatalf("bad token-only http outbound: %#v", nodes[0].Outbound)
+	}
+	tlsMap, _ := nodes[1].Outbound["tls"].(map[string]any)
+	if nodes[1].Outbound["type"] != "http" || tlsMap["enabled"] != true || tlsMap["server_name"] != "edge.example.com" || tlsMap["insecure"] != true {
+		t.Fatalf("bad https outbound: %#v", nodes[1].Outbound)
+	}
+	if nodes[2].Outbound["type"] != "socks" || nodes[2].Outbound["username"] != "bob" || nodes[2].Outbound["password"] != "pw99" || nodes[2].Outbound["server_port"] != 1080 {
+		t.Fatalf("bad socks5 outbound: %#v", nodes[2].Outbound)
+	}
+	if nodes[3].Outbound["type"] != "socks" || nodes[3].Outbound["username"] != "user1" || nodes[3].Outbound["password"] != "pass1" || nodes[3].Outbound["server_port"] != 1081 {
+		t.Fatalf("bad base64 socks outbound: %#v", nodes[3].Outbound)
+	}
+}

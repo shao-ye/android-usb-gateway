@@ -997,3 +997,118 @@ func TestMACBindingAndIPDriftAutoMigration(t *testing.T) {
 		t.Fatalf("expected s8-blocked-macs.txt removed when empty")
 	}
 }
+
+func TestChainedProxyDetourLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	metaPath := filepath.Join(dir, "meta.json")
+	raw := `{
+  "dns": {
+    "servers": [
+      {"tag": "dns-direct", "type": "udp", "server": "223.5.5.5"},
+      {"tag": "dns-remote", "type": "tcp", "server": "8.8.8.8", "detour": "US-Front"}
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {"type": "tproxy", "tag": "s8-tproxy", "listen": "0.0.0.0", "listen_port": 12345}
+  ],
+  "outbounds": [
+    {"type": "direct", "tag": "direct"},
+    {"type": "vless", "tag": "US-Front", "server": "front.example.com", "server_port": 443},
+    {"type": "http", "tag": "Res-HTTP", "server": "res.example.com", "server_port": 7154, "username": "TOKEN", "password": ""}
+  ],
+  "route": {
+    "final": "US-Front",
+    "rules": []
+  }
+}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{ConfigPath: cfgPath, MetaPath: metaPath}
+
+	// 1. Enable cellular + Wi-Fi lock, then chain Res-HTTP -> US-Front
+	if err := m.SetCellularConfig(true, true, "rmnet_data0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetOutboundDetour("Res-HTTP", "US-Front"); err != nil {
+		t.Fatalf("SetOutboundDetour failed: %v", err)
+	}
+	cfg, err := m.LoadRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	obByTag := map[string]map[string]any{}
+	for _, ob := range extractOutboundList(cfg) {
+		obByTag[ob["tag"].(string)] = ob
+	}
+	if obByTag["Res-HTTP"]["detour"] != "US-Front" {
+		t.Fatalf("expected Res-HTTP detour=US-Front, got %#v", obByTag["Res-HTTP"])
+	}
+	if _, hasBind := obByTag["Res-HTTP"]["bind_interface"]; hasBind {
+		t.Fatalf("chained outbound must NOT have bind_interface alongside detour: %#v", obByTag["Res-HTTP"])
+	}
+	if obByTag["US-Front"]["bind_interface"] != "wlan0" {
+		t.Fatalf("upstream outbound should keep wlan0 lock: %#v", obByTag["US-Front"])
+	}
+
+	// 2. Assigning device to HTTP outbound generates DoH (https:443) DNS detour
+	if err := m.AssignDevice("192.168.42.99", "Res-HTTP"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = m.LoadRaw()
+	dnsMap := cfg["dns"].(map[string]any)
+	foundDoH := false
+	for _, srv := range extractMapSlice(dnsMap["servers"]) {
+		if srv["tag"] == "dns-ob-Res-HTTP" {
+			if srv["type"] != "https" || srv["detour"] != "Res-HTTP" {
+				t.Fatalf("expected DoH server for HTTP outbound, got %#v", srv)
+			}
+			foundDoH = true
+		}
+	}
+	if !foundDoH {
+		t.Fatalf("expected dns-ob-Res-HTTP server in %#v", dnsMap["servers"])
+	}
+
+	// 3. Reject self-cycle and mutual cycle (US-Front -> Res-HTTP -> US-Front)
+	if err := m.SetOutboundDetour("Res-HTTP", "Res-HTTP"); err == nil {
+		t.Fatalf("expected self-cycle error")
+	}
+	if err := m.SetOutboundDetour("US-Front", "Res-HTTP"); err == nil {
+		t.Fatalf("expected mutual cycle error")
+	}
+
+	// 4. Reject group cycle (Group G has Res-HTTP, Res-HTTP detours through G)
+	if err := m.SaveGroup(ProxyGroupSpec{Tag: "G-Mix", Members: []string{"US-Front", "Res-HTTP"}, Current: "US-Front"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetOutboundDetour("Res-HTTP", "G-Mix"); err == nil {
+		t.Fatalf("expected indirect cycle error through group G-Mix")
+	}
+
+	// 5. Allow detouring through a group that does NOT include Res-HTTP
+	if err := m.SaveGroup(ProxyGroupSpec{Tag: "G-Front", Members: []string{"US-Front"}, Current: "US-Front"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetOutboundDetour("Res-HTTP", "G-Front"); err != nil {
+		t.Fatalf("expected valid detour through G-Front, got %v", err)
+	}
+
+	// 6. Deleting G-Front cleanly strips Res-HTTP's detour instead of leaving dangling ref
+	if err := m.DeleteGroup("G-Front"); err != nil {
+		t.Fatalf("DeleteGroup failed: %v", err)
+	}
+	cfg, _ = m.LoadRaw()
+	for _, ob := range extractOutboundList(cfg) {
+		if ob["tag"] == "Res-HTTP" {
+			if _, hasDetour := ob["detour"]; hasDetour {
+				t.Fatalf("expected detour cleared after upstream group deletion, got %#v", ob)
+			}
+			if ob["bind_interface"] != "wlan0" {
+				t.Fatalf("expected bind_interface restored to wlan0 after detour cleared, got %#v", ob)
+			}
+		}
+	}
+}
