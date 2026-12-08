@@ -3,6 +3,7 @@ let editingReplace = false;
 let editingOldTag = '';
 let editingGroupOldTag = '';
 let editingSubId = '';
+const subTestState = {};
 
 document.querySelectorAll('#tabs .tab').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -1010,16 +1011,43 @@ function renderNodes() {
     if (boundPorts > 0) metaBits.push(t('nodes.sub_ports_bound', { n: boundPorts }));
     if (s.group_tag) metaBits.push(`→ ${s.group_tag}`);
     if (s.detour) metaBits.push(`⛓ ${s.detour}`);
+    let testedCnt = 0, okCnt = 0, minMs = Infinity;
+    for (const it of items) {
+      const tr = state.testResults[it.o.tag];
+      if (tr && (tr.ok || tr.error || tr.tested_at)) {
+        testedCnt++;
+        if (tr.ok) {
+          okCnt++;
+          if (tr.latency_ms > 0 && tr.latency_ms < minMs) minMs = tr.latency_ms;
+        }
+      }
+    }
+    const runSt = subTestState[sid];
+    let statBadge = '';
+    if (runSt && runSt.running) {
+      statBadge = `<span id="sub-test-stat-${escapeHtml(sid)}" class="badge info">${escapeHtml(t('nodes.sub_test_prog', { done: runSt.done, total: runSt.total, ok: runSt.ok }))}</span>`;
+    } else if (testedCnt > 0) {
+      const cls = okCnt > 0 ? 'ok' : 'err';
+      const txt = okCnt > 0 && minMs < Infinity
+        ? t('nodes.sub_test_summary', { ok: okCnt, tested: testedCnt, min: minMs })
+        : `${okCnt}/${testedCnt}`;
+      statBadge = `<span id="sub-test-stat-${escapeHtml(sid)}" class="badge ${cls}">${escapeHtml(txt)}</span>`;
+    } else {
+      statBadge = `<span id="sub-test-stat-${escapeHtml(sid)}" class="badge hidden"></span>`;
+    }
+    const testingNow = !!(runSt && runSt.running);
     subSectionRows.push(`
       <tr class="sub-group-row" onclick="toggleSubNodes('${escapeHtml(sid)}')" title="${escapeHtml(t('nodes.sub_toggle_title'))}">
         <td colspan="6">
           <div class="dev-ip-cell">
             <b>${escapeHtml(t('nodes.sub_group_label', { name: s.name }))}</b>
             <button type="button" class="hs-toggle" onclick="event.stopPropagation();toggleSubNodes('${escapeHtml(sid)}')">${arrow} ${escapeHtml(t('sub.node_cnt', { n: items.length }))}</button>
+            ${statBadge}
             <span class="hint" style="margin:0">${escapeHtml(metaBits.join(' · '))}</span>
           </div>
         </td>
         <td class="actions-nowrap" onclick="event.stopPropagation()">
+          <button id="sub-test-btn-${escapeHtml(sid)}" class="btn ${testingNow ? 'danger ' : ''}sm" onclick="testSubNodes('${escapeHtml(sid)}', '${escapeHtml(s.name)}')">${escapeHtml(testingNow ? t('nodes.sub_test_stop') : t('nodes.sub_test_btn'))}</button>
           <button class="btn secondary sm" onclick="updateSubscription('${escapeHtml(sid)}', '${escapeHtml(s.name)}')">${escapeHtml(t('sub.update_btn'))}</button>
         </td>
       </tr>
@@ -1084,6 +1112,74 @@ async function autoAssignPorts() {
   } catch (e) { toast(e.message, true); }
 }
 
+async function testSubNodes(subId, name) {
+  if (subTestState[subId] && subTestState[subId].running) {
+    subTestState[subId].cancelled = true;
+    return;
+  }
+  const sub = (state.subscriptions || []).find(s => s.id === subId);
+  if (!sub) return;
+  const tagSet = new Set(sub.node_tags || []);
+  const targets = [];
+  state.outbounds.forEach((o, idx) => {
+    if (!o || !tagSet.has(o.tag)) return;
+    if (o.type === 'direct' || o.type === 'block' || o.type === 'urltest') return;
+    targets.push({ tag: o.tag, idx });
+  });
+  if (!targets.length) return;
+
+  const st = { running: true, cancelled: false, done: 0, total: targets.length, ok: 0, minMs: Infinity };
+  subTestState[subId] = st;
+
+  const syncUI = () => {
+    const btn = document.getElementById('sub-test-btn-' + subId);
+    if (btn) {
+      btn.className = st.running ? 'btn danger sm' : 'btn sm';
+      btn.textContent = st.running ? t('nodes.sub_test_stop') : t('nodes.sub_test_btn');
+    }
+    const stat = document.getElementById('sub-test-stat-' + subId);
+    if (stat) {
+      stat.classList.remove('hidden');
+      if (st.running) {
+        stat.className = 'badge info';
+        stat.textContent = t('nodes.sub_test_prog', { done: st.done, total: st.total, ok: st.ok });
+      } else {
+        stat.className = 'badge ' + (st.ok > 0 ? 'ok' : 'err');
+        stat.textContent = st.ok > 0 && st.minMs < Infinity
+          ? t('nodes.sub_test_summary', { ok: st.ok, tested: st.done, min: st.minMs })
+          : `${st.ok}/${st.done}`;
+      }
+    }
+  };
+  syncUI();
+
+  let cursor = 0;
+  const concurrency = Math.min(3, targets.length);
+  const worker = async () => {
+    while (cursor < targets.length && !st.cancelled) {
+      const item = targets[cursor++];
+      await testNode(item.tag, item.idx);
+      const r = state.testResults[item.tag];
+      st.done++;
+      if (r && r.ok) {
+        st.ok++;
+        if (r.latency_ms > 0 && r.latency_ms < st.minMs) st.minMs = r.latency_ms;
+      }
+      syncUI();
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  st.running = false;
+  syncUI();
+  if (st.cancelled) {
+    toast(t('nodes.sub_test_stopped', { name, done: st.done, total: st.total, ok: st.ok }));
+  } else if (st.ok > 0 && st.minMs < Infinity) {
+    toast(t('nodes.sub_test_done', { name, ok: st.ok, total: st.total, min: st.minMs }));
+  } else {
+    toast(t('nodes.sub_test_done_none', { name, total: st.total }), true);
+  }
+}
+
 async function testAllNodes() {
   for (let idx = 0; idx < state.outbounds.length; idx++) {
     const o = state.outbounds[idx];
@@ -1094,13 +1190,15 @@ async function testAllNodes() {
 
 async function testNode(tag, idx) {
   const cell = document.getElementById('probe-' + idx);
-  cell.innerHTML = `<span class="hint">${escapeHtml(t('nodes.testing'))}</span>`;
+  if (cell) cell.innerHTML = `<span class="hint">${escapeHtml(t('nodes.testing'))}</span>`;
   try {
     const res = await fetch('/api/nodes/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag }) }).then(r => r.json());
     state.testResults[tag] = res;
-    cell.innerHTML = renderProbeHtml(res);
+    const curCell = document.getElementById('probe-' + idx);
+    if (curCell) curCell.innerHTML = renderProbeHtml(res);
   } catch (e) {
-    cell.innerHTML = `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(e.message)}">${escapeHtml(e.message)}</span>`;
+    const curCell = document.getElementById('probe-' + idx);
+    if (curCell) curCell.innerHTML = `<span class="badge err ellipsis ellipsis-probe" title="${escapeHtml(e.message)}">${escapeHtml(e.message)}</span>`;
   }
 }
 
