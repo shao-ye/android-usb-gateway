@@ -868,11 +868,23 @@ func reconcileRegionGroupsUnlocked(cfg map[string]any, ms *MetaStore) (updatedGr
 			}
 		}
 
-		// Clean up previously managed region groups that now have 0 matching nodes
+		// Clean up previously managed (or matching <prefix>-<CC> locked) region groups that are no longer desired
+		cleanupSet := map[string]bool{}
+		var cleanupTags []string
 		for _, oldTag := range sub.ManagedGroups {
-			if desiredSet[oldTag] {
-				continue
+			if !desiredSet[oldTag] && !cleanupSet[oldTag] {
+				cleanupSet[oldTag] = true
+				cleanupTags = append(cleanupTags, oldTag)
 			}
+		}
+		for _, g := range ms.Groups {
+			lr := strings.ToUpper(strings.TrimSpace(g.LockedRegion))
+			if lr != "" && g.Tag == fmt.Sprintf("%s-%s", prefix, lr) && !desiredSet[g.Tag] && !cleanupSet[g.Tag] {
+				cleanupSet[g.Tag] = true
+				cleanupTags = append(cleanupTags, g.Tag)
+			}
+		}
+		for _, oldTag := range cleanupTags {
 			grpIdx := -1
 			for gi, g := range ms.Groups {
 				if g.Tag == oldTag {
@@ -883,12 +895,20 @@ func reconcileRegionGroupsUnlocked(cfg map[string]any, ms *MetaStore) (updatedGr
 			if grpIdx < 0 {
 				continue
 			}
-			if !isGroupReferenced(cfg, ms, oldTag) {
+			oldCC := strings.ToUpper(strings.TrimSpace(ms.Groups[grpIdx].LockedRegion))
+			if oldCC == "" && strings.HasPrefix(oldTag, prefix+"-") {
+				oldCC = strings.ToUpper(strings.TrimPrefix(oldTag, prefix+"-"))
+			}
+			explicitlyUnselected := len(selectedSet) > 0 && !selectedSet[oldCC]
+			if explicitlyUnselected || !isGroupReferenced(cfg, ms, oldTag) {
 				ms.Groups = append(ms.Groups[:grpIdx], ms.Groups[grpIdx+1:]...)
 				removeSelectorOutbound(cfg, oldTag)
+				delete(ms.Ports, oldTag)
+				delete(ms.TestResults, oldTag)
+				cleanDanglingOutboundRefs(cfg, ms, extractOutboundList(cfg), map[string]bool{oldTag: true})
 				markGroup(oldTag)
 			} else {
-				// Keep referenced group alive (syncProxyGroups falls back to "direct") but clear stale members
+				// Region is still desired and referenced (e.g., temporary outage): keep placeholder alive
 				nextManaged = append(nextManaged, oldTag)
 				if len(ms.Groups[grpIdx].Members) > 0 && !(len(ms.Groups[grpIdx].Members) == 1 && ms.Groups[grpIdx].Members[0] == "direct") {
 					ms.Groups[grpIdx].Members = nil

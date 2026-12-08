@@ -659,10 +659,27 @@ function fallbackCopy(text) {
   document.body.removeChild(ta);
 }
 
-function countryFlag(cc) {
+const REGION_NAMES_ZH = {
+  US: '美国', JP: '日本', SG: '新加坡', HK: '香港', TW: '台湾', DE: '德国', GB: '英国',
+  KR: '韩国', CA: '加拿大', AU: '澳大利亚', NL: '荷兰', FR: '法国', PL: '波兰', IN: '印度',
+  TR: '土耳其', RU: '俄罗斯', MY: '马来西亚', CH: '瑞士', SE: '瑞典', IE: '爱尔兰',
+  BR: '巴西', TH: '泰国', VN: '越南', PH: '菲律宾', ID: '印尼', IT: '意大利', ES: '西班牙',
+  FI: '芬兰', NO: '挪威', MX: '墨西哥', AR: '阿根廷', ZA: '南非', AE: '阿联酋', CN: '中国'
+};
+
+function regionLabel(cc) {
   const s = (cc || '').trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(s)) return '';
-  return String.fromCodePoint(0x1F1E6 + s.charCodeAt(0) - 65, 0x1F1E6 + s.charCodeAt(1) - 65);
+  if (!s) return '';
+  if (typeof I18N !== 'undefined' && I18N.getLang && I18N.getLang() === 'en') {
+    return s;
+  }
+  return REGION_NAMES_ZH[s] ? `${s} ${REGION_NAMES_ZH[s]}` : s;
+}
+
+function countryFlag(cc) {
+  // Windows Chrome renders Unicode regional-indicator flags as duplicate plain letters ("TW TW");
+  // keep the compact label clean via regionLabel() instead.
+  return '';
 }
 
 function renderProbeHtml(res) {
@@ -874,7 +891,7 @@ function renderSubRegionPicker(s) {
       return `
         <label class="member-chk">
           <input type="checkbox" class="sub-reg-chk" value="${escapeHtml(item.cc)}" data-stable="${hasStable ? '1' : '0'}" ${checked ? 'checked' : ''} />
-          <span>${escapeHtml(flag ? flag + ' ' : '')}<b>${escapeHtml(item.cc)}</b> ${bits.length ? `<span class="badge ${badgeCls}">${escapeHtml(bits.join(' · '))}</span>` : ''}</span>
+          <span><b>${escapeHtml(regionLabel(item.cc))}</b> ${bits.length ? `<span class="badge ${badgeCls}">${escapeHtml(bits.join(' · '))}</span>` : ''}</span>
         </label>
       `;
     }).join('');
@@ -1762,7 +1779,7 @@ function renderGroups() {
       : '';
     const lockedCC = (g.locked_region || '').trim().toUpperCase();
     const lockBadge = lockedCC
-      ? `<span class="badge info">🔒 ${escapeHtml(countryFlag(lockedCC) ? countryFlag(lockedCC) + ' ' : '')}${escapeHtml(t('grp.locked_badge', { cc: lockedCC }))}</span>`
+      ? `<span class="badge info">🔒 ${escapeHtml(t('grp.locked_badge', { cc: regionLabel(lockedCC) }))}</span>`
       : '';
     const rows = metrics.map(m => {
       const isCur = m.tag === cur;

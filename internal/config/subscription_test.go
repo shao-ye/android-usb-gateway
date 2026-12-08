@@ -358,7 +358,8 @@ func TestUnstableRotatingNodeAutoIsolationAndSelectedRegions(t *testing.T) {
 		t.Fatalf("expected GLaDOS-US with only healthy TLS-S1-1 (excluding failed US-Dead-1), got %+v", gUS)
 	}
 
-	// Now user explicitly selects ONLY US and JP in subscription settings -> GLaDOS-TW must be cleaned up!
+	// Even if GLaDOS-TW had a port bound, explicitly selecting ONLY US and JP MUST remove GLaDOS-TW and free its port!
+	_ = m.SetNodePort("GLaDOS-TW", 20055)
 	sub.SelectedRegions = []string{"us", "jp"}
 	if _, err := m.SaveSubscription(sub); err != nil {
 		t.Fatal(err)
@@ -367,7 +368,10 @@ func TestUnstableRotatingNodeAutoIsolationAndSelectedRegions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if gTW2 := findGroup("GLaDOS-TW"); gTW2 != nil {
-		t.Fatalf("expected unselected GLaDOS-TW removed, still found %+v", gTW2)
+		t.Fatalf("expected unselected GLaDOS-TW removed even with port bound, still found %+v", gTW2)
+	}
+	if m.LoadMeta().Ports["GLaDOS-TW"] != 0 {
+		t.Fatalf("expected GLaDOS-TW port freed on removal")
 	}
 	if findGroup("GLaDOS-US") == nil || findGroup("GLaDOS-JP") == nil {
 		t.Fatalf("expected selected GLaDOS-US and GLaDOS-JP retained")
