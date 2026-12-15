@@ -5,6 +5,7 @@ WLOG=/data/local/tmp/s8-watchdog.log
 PIDFILE=/data/local/tmp/s8-gateway.pid
 PANELPID=/data/local/tmp/s8-panel.pid
 XRAYPID=/data/local/tmp/s8-xray.pid
+FRPCPID=/data/local/tmp/s8-frpc.pid
 WATCHPID=/data/local/tmp/s8-watchdog.pid
 USBIFFILE=/data/local/tmp/s8-usb-if
 HOTSPOTIFFILE=/data/local/tmp/s8-hotspot-if
@@ -15,7 +16,9 @@ BLOCKMACFILE="$MODDIR/s8-blocked-macs.txt"
 BIN=/data/local/tmp/s8-sing-box
 PANELBIN=/data/local/tmp/s8-panel
 XRAYBIN=/data/local/tmp/s8-xray
+FRPCBIN=/data/local/tmp/s8-frpc
 XRAYCFG="$MODDIR/s8-xray.json"
+FRPCCFG="$MODDIR/frpc.toml"
 EXEMPT_FILE="$MODDIR/exempt-packages.txt"
 
 # Gateway network settings
@@ -53,6 +56,11 @@ if [ "$SDK" -ge 30 ]; then
   settings put global tether_offload_disabled 1 >/dev/null 2>&1 || true
 fi
 
+# Disable Wi-Fi suspend optimizations so screen-off DOZE_SUSPEND never sends SETSUSPENDMODE 1
+# to Broadcom bcmdhd (which drops WPA2 EAPOL M2 handshakes on swlan0 Wi-Fi Sharing hotspot)
+settings put global wifi_suspend_optimizations_enabled 0 >/dev/null 2>&1 || true
+settings put global wifi_sleep_policy 2 >/dev/null 2>&1 || true
+
 # Copy binaries into /data/local/tmp so upgrades never collide with running binaries
 if [ -f "$MODDIR/sing-box" ]; then
   rm -f "$BIN"
@@ -71,6 +79,12 @@ if [ -f "$MODDIR/xray" ]; then
   rm -f "$XRAYBIN"
   cp "$MODDIR/xray" "$XRAYBIN"
   chmod 755 "$XRAYBIN"
+fi
+
+if [ -f "$MODDIR/frpc" ]; then
+  rm -f "$FRPCBIN"
+  cp "$MODDIR/frpc" "$FRPCBIN"
+  chmod 755 "$FRPCBIN"
 fi
 
 killall dnsmasq 2>/dev/null || true
@@ -568,6 +582,29 @@ ensure_services() {
     "$PANELBIN" -listen 0.0.0.0:8090 -config "$MODDIR/s8-gateway.json" -bin "$BIN" -pid "$PIDFILE" -log /data/local/tmp/s8-gateway.log -meta "$MODDIR/s8-panel-meta.json" -clash 127.0.0.1:9090 -xray-bin "$XRAYBIN" -xray-config "$XRAYCFG" -xray-pid "$XRAYPID" -xray-log /data/local/tmp/s8-xray.log </dev/null >/data/local/tmp/s8-panel.log 2>&1 &
     echo $! > "$PANELPID"
     echo "[watchdog] $(date) s8-panel pid $! started" >>"$WLOG"
+  fi
+  # Optional encrypted reverse tunnel (frpc) + loopback-only ADB TCP 5555 when frpc.toml is present
+  if [ -f "$FRPCCFG" ] && [ -x "$FRPCBIN" ]; then
+    ipt -C INPUT ! -i lo -p tcp --dport 5555 -j DROP 2>/dev/null || ipt -I INPUT 1 ! -i lo -p tcp --dport 5555 -j DROP 2>/dev/null || true
+    ipt6 -C INPUT ! -i lo -p tcp --dport 5555 -j DROP 2>/dev/null || ipt6 -I INPUT 1 ! -i lo -p tcp --dport 5555 -j DROP 2>/dev/null || true
+    if [ "$(getprop service.adb.tcp.port 2>/dev/null)" != "5555" ]; then
+      setprop service.adb.tcp.port 5555 2>/dev/null || true
+      stop adbd 2>/dev/null || true
+      start adbd 2>/dev/null || true
+      echo "[watchdog] $(date) adbd tcp 5555 (loopback-only) enabled" >>"$WLOG"
+    fi
+    if ! pidof s8-frpc >/dev/null 2>&1; then
+      "$FRPCBIN" -c "$FRPCCFG" </dev/null >/data/local/tmp/s8-frpc.log 2>&1 &
+      echo $! > "$FRPCPID"
+      echo "[watchdog] $(date) frpc pid $! started" >>"$WLOG"
+    fi
+    if [ -x "$MODDIR/frpc-guard.sh" ]; then
+      gpid=$(cat /data/local/tmp/s8-frpc-guard.pid 2>/dev/null)
+      if [ -z "$gpid" ] || ! kill -0 "$gpid" 2>/dev/null; then
+        nohup "$MODDIR/frpc-guard.sh" </dev/null >/dev/null 2>&1 &
+        echo "[watchdog] $(date) frpc-guard started" >>"$WLOG"
+      fi
+    fi
   fi
 }
 

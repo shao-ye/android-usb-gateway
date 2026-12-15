@@ -372,9 +372,13 @@ func ToggleHotspot(enable bool) (HotspotInfo, error) {
 		}
 	}
 	if enable {
-		// Keep Samsung Wi-Fi Sharing enabled so turning on hotspot preserves wlan0 upstream Wi-Fi.
+		// Keep Samsung Wi-Fi Sharing enabled so turning on hotspot preserves wlan0 upstream Wi-Fi,
+		// and disable Wi-Fi suspend optimizations so screen-off DOZE_SUSPEND never triggers
+		// SETSUSPENDMODE 1 (which causes Broadcom bcmdhd swlan0 to drop WPA2 EAPOL handshakes).
 		_ = exec.Command("settings", "put", "secure", "wifi_ap_wifi_sharing", "1").Run()
 		_ = exec.Command("settings", "put", "global", "wifi_ap_wifi_sharing", "1").Run()
+		_ = exec.Command("settings", "put", "global", "wifi_suspend_optimizations_enabled", "0").Run()
+		_ = exec.Command("settings", "put", "global", "wifi_sleep_policy", "2").Run()
 	}
 
 	called := false
