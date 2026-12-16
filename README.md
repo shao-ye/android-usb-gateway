@@ -202,6 +202,10 @@ irm https://raw.githubusercontent.com/shao-ye/android-usb-gateway/main/scripts/i
    - 首选 DNS：`192.168.42.129`
 4. 浏览器打开 **`http://192.168.42.129:8090`**，导入节点、配置分流规则，或直接登录云端同步一键恢复历史配置。
 
+#### 调试日志开关
+
+实时连接页的「调试日志」默认关闭。只有复现问题时才打开，面板会重启核心并把 sing-box / Xray 输出写入日志；关闭后核心输出直接丢弃，避免后台持续写盘和耗电。所有网关日志合计最多保留 **5 GiB**，并按天轮转、自动清理超过 3 天的日志。也可以通过 ADB 修改 `/data/adb/modules/s8_gateway/s8-debug.conf` 中的 `ENABLED=0/1`，然后重启对应核心。
+
 #### 方式三：从源码编译并通过 ADB 热部署
 
 环境要求：Go 1.22+、ADB（手机开启 USB 调试并具备 Root 权限）。
@@ -467,6 +471,10 @@ Or clone/download the repo and double-click `scripts\install.bat` (auto-elevates
    - Default Gateway: `192.168.42.129`
    - Preferred DNS: `192.168.42.129`
 4. Open **`http://192.168.42.129:8090`** in your browser to import nodes, configure routing rules, or restore from Cloud Sync.
+
+#### Debug logging switch
+
+The Live tab keeps debug logging **off by default**. Enable it only while reproducing an issue; the panel restarts the cores and captures sing-box / Xray output. With logging off, core output is discarded to avoid continuous disk writes and battery drain. All gateway logs share a **5 GiB** total budget, rotate daily, and are automatically removed after three days. You can also edit `ENABLED=0/1` in `/data/adb/modules/s8_gateway/s8-debug.conf` over ADB, then restart the affected core.
 
 #### Option 3: Build from Source & Hot-Deploy via ADB
 

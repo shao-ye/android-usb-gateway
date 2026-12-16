@@ -20,7 +20,7 @@ document.querySelectorAll('#tabs .tab').forEach(btn => {
     if (btn.dataset.tab === 'overview' && state.overviewAutoRefresh) { refreshOverviewLive(); }
     if (btn.dataset.tab === 'groups') { loadGroups(); }
     if (btn.dataset.tab === 'sync') { loadSyncTab(); }
-    if (btn.dataset.tab === 'live') { loadClashConnections(); loadLogs(); }
+    if (btn.dataset.tab === 'live') { loadClashConnections(); loadLogs(); loadLoggingSettings(); }
   });
 });
 
@@ -2048,7 +2048,47 @@ async function loadLogs() {
     const el = document.getElementById('logView');
     el.textContent = res.log || t('live.no_log');
     el.scrollTop = el.scrollHeight;
+    if (res.logging) renderLoggingSettings(res.logging);
   } catch (e) { toast(e.message, true); }
+}
+
+function renderLoggingSettings(settings) {
+  const toggle = document.getElementById('debugLogToggle');
+  const status = document.getElementById('debugLogStatus');
+  if (!toggle || !settings) return;
+  toggle.checked = !!settings.enabled;
+  if (status) {
+    const max = fmtBytes(settings.max_bytes || 0);
+    const size = fmtBytes(settings.bytes || 0);
+    status.textContent = settings.enabled ? t('live.log_enabled', { size, max }) : t('live.log_disabled');
+  }
+}
+
+async function loadLoggingSettings() {
+  try {
+    const res = await api('/api/logging');
+    renderLoggingSettings(res.logging);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function setDebugLogging(enabled) {
+  const toggle = document.getElementById('debugLogToggle');
+  if (toggle) toggle.disabled = true;
+  try {
+    const res = await api('/api/logging', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled })
+    });
+    renderLoggingSettings(res.logging);
+    toast(enabled ? t('live.log_enabled_toast') : t('live.log_disabled_toast'));
+    await loadLogs();
+  } catch (e) {
+    if (toggle) toggle.checked = !enabled;
+    toast(e.message, true);
+  } finally {
+    if (toggle) toggle.disabled = false;
+  }
 }
 
 function fmtRelTime(isoStr) {

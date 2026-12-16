@@ -411,7 +411,14 @@
       <div class="box">
         <div class="box-head">
           <h2 data-i18n="live.log_title">s8-gateway 运行日志</h2>
-          <button class="btn secondary" onclick="loadLogs()" data-i18n="live.refresh_log">刷新日志</button>
+          <div class="actions">
+            <span class="traffic-badge" id="debugLogStatus" data-i18n="live.log_disabled">调试日志已关闭</span>
+            <label class="switch" title="调试日志开关">
+              <input type="checkbox" id="debugLogToggle" onchange="setDebugLogging(this.checked)" />
+              <span class="slider"></span>
+            </label>
+            <button class="btn secondary" onclick="loadLogs()" data-i18n="live.refresh_log">刷新日志</button>
+          </div>
         </div>
         <pre class="log-view" id="logView" data-i18n="common.loading">加载中...</pre>
       </div>

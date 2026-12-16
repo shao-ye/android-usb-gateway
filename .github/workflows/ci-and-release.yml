@@ -10,6 +10,9 @@ on:
 permissions:
   contents: write
 
+env:
+  SING_BOX_VER: "1.13.21"
+
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
@@ -20,7 +23,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version: '1.27.4'
 
       - name: Vet & Test
         run: |
@@ -43,6 +46,37 @@ jobs:
           name: s8-panel-linux-arm64
           path: dist/s8-panel
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;28.2.13676358'
+
+      - name: Build sing-box (android/arm64)
+        run: |
+          NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
+          NDK_BIN="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SING_BOX_SRC="${RUNNER_TEMP}/sing-box"
+          mkdir -p dist
+          git clone --depth 1 --branch "v${SING_BOX_VER}" https://github.com/SagerNet/sing-box.git "$SING_BOX_SRC"
+          cd "$SING_BOX_SRC"
+
+          BUILD_TAGS="$(cat release/DEFAULT_BUILD_TAGS)"
+          BUILD_LDFLAGS="-X github.com/sagernet/sing-box/constant.Version=${SING_BOX_VER} $(cat release/LDFLAGS) -s -w -buildid="
+          CGO_LDFLAGS_ALLOW='-l:libcronet\.a' \
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
+          CC="${NDK_BIN}/aarch64-linux-android28-clang" \
+            go build -buildvcs=false -trimpath -ldflags "$BUILD_LDFLAGS" -tags "$BUILD_TAGS" -o "${GITHUB_WORKSPACE}/dist/sing-box" ./cmd/sing-box
+
+          file "${GITHUB_WORKSPACE}/dist/sing-box"
+          readelf -h "${GITHUB_WORKSPACE}/dist/sing-box" | grep -F 'AArch64'
+          readelf -l "${GITHUB_WORKSPACE}/dist/sing-box" | grep -F '/system/bin/linker64'
+
+      - name: Upload sing-box artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sing-box-android-arm64
+          path: dist/sing-box
+
   release:
     needs: test-and-build
     if: startsWith(github.ref, 'refs/tags/v')
@@ -57,9 +91,14 @@ jobs:
           name: s8-panel-linux-arm64
           path: dist
 
+      - name: Download compiled sing-box
+        uses: actions/download-artifact@v4
+        with:
+          name: sing-box-android-arm64
+          path: dist
+
       - name: Package Magisk Module ZIP (with sing-box + xray + geoip-cn.srs)
         env:
-          SING_BOX_VER: "1.13.21"
           XRAY_VER: "26.2.6"
         run: |
           TAG="${GITHUB_REF_NAME}"
@@ -72,10 +111,8 @@ jobs:
           # Stamp release version into module.prop
           sed -i "s/^version=.*/version=${TAG}/" "$STAGE/module.prop"
 
-          # Fetch sing-box linux-arm64
-          curl -fSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VER}/sing-box-${SING_BOX_VER}-linux-arm64.tar.gz" -o /tmp/sing-box.tar.gz
-          tar -xzf /tmp/sing-box.tar.gz -C /tmp
-          cp "/tmp/sing-box-${SING_BOX_VER}-linux-arm64/sing-box" "$STAGE/sing-box"
+          # Package the Android/arm64 binary built in the test-and-build job
+          cp dist/sing-box "$STAGE/sing-box"
           chmod 755 "$STAGE/sing-box"
 
           # Fetch Xray-core linux-arm64

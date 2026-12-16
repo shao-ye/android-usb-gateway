@@ -57,6 +57,15 @@ try {
   if (Test-Path $svcPath) {
     adb -s $Serial push $svcPath /data/local/tmp/service.sh.new
   }
+  $uninstallPath = Join-Path $ModuleDir "uninstall.sh"
+  if (Test-Path $uninstallPath) {
+    adb -s $Serial push $uninstallPath /data/local/tmp/s8-uninstall.sh.new
+    if ($LASTEXITCODE -ne 0) { throw "Failed to stage uninstall.sh" }
+  }
+  $logControlPath = Join-Path $ModuleDir "s8-debug.conf"
+  if (Test-Path $logControlPath) {
+    adb -s $Serial push $logControlPath /data/local/tmp/s8-debug.conf.new
+  }
   $srsFiles = Get-ChildItem -Path $ModuleDir -Filter "*.srs" -ErrorAction SilentlyContinue
   foreach ($f in $srsFiles) {
     Write-Host "  Pushing rule-set $($f.Name)..."
@@ -89,6 +98,15 @@ if [ -f /data/local/tmp/service.sh.new ]; then
   cp /data/local/tmp/service.sh.new /data/adb/modules/s8_gateway/service.sh
   chmod 755 /data/adb/modules/s8_gateway/service.sh
 fi
+if [ -f /data/local/tmp/s8-uninstall.sh.new ]; then
+  cp /data/local/tmp/s8-uninstall.sh.new /data/adb/modules/s8_gateway/uninstall.sh
+  chmod 755 /data/adb/modules/s8_gateway/uninstall.sh
+  rm -f /data/local/tmp/s8-uninstall.sh.new
+fi
+if [ -f /data/local/tmp/s8-debug.conf.new ] && [ ! -f /data/adb/modules/s8_gateway/s8-debug.conf ]; then
+  cp /data/local/tmp/s8-debug.conf.new /data/adb/modules/s8_gateway/s8-debug.conf
+  chmod 600 /data/adb/modules/s8_gateway/s8-debug.conf
+fi
 for srs in /data/local/tmp/*.srs.new; do
   if [ -f "$srs" ]; then
     base="$(basename "$srs" .new)"
@@ -105,7 +123,7 @@ if [ "__PUSH_CFG__" = "1" ] && [ -f /data/local/tmp/s8-gateway.json.new ]; then
   cp /data/local/tmp/s8-gateway.json.new /data/adb/modules/s8_gateway/s8-gateway.json
   chmod 600 /data/adb/modules/s8_gateway/s8-gateway.json
 fi
-rm -f /data/local/tmp/s8-panel.new /data/local/tmp/s8-gateway.json.new /data/local/tmp/service.sh.new /data/local/tmp/xray.new
+rm -f /data/local/tmp/s8-panel.new /data/local/tmp/s8-gateway.json.new /data/local/tmp/service.sh.new /data/local/tmp/s8-debug.conf.new /data/local/tmp/xray.new
 
 if [ -x /data/local/tmp/s8-sing-box ] && [ -f /data/adb/modules/s8_gateway/s8-gateway.json ]; then
   /data/local/tmp/s8-sing-box check -c /data/adb/modules/s8_gateway/s8-gateway.json

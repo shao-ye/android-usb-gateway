@@ -590,6 +590,10 @@
       'live.log_title': 's8-gateway 运行日志',
       'live.refresh_log': '刷新日志',
       'live.no_log': '(暂无日志)',
+      'live.log_enabled': '调试日志已开启 · {size} / {max}',
+      'live.log_disabled': '调试日志已关闭',
+      'live.log_enabled_toast': '调试日志已开启，核心正在重启',
+      'live.log_disabled_toast': '调试日志已关闭，核心正在重启',
 
       // Modals
       'mod.import_title': '批量导入代理链接',
@@ -1228,6 +1232,10 @@
       'live.log_title': 's8-gateway Runtime Logs',
       'live.refresh_log': 'Refresh Logs',
       'live.no_log': '(No logs yet)',
+      'live.log_enabled': 'Debug logging on · {size} / {max}',
+      'live.log_disabled': 'Debug logging off',
+      'live.log_enabled_toast': 'Debug logging enabled; core restarting',
+      'live.log_disabled_toast': 'Debug logging disabled; core restarting',
 
       // Modals
       'mod.import_title': 'Batch Import Proxy URIs',

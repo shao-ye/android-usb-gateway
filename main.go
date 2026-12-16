@@ -25,6 +25,7 @@ func main() {
 	binPath := flag.String("bin", "/data/local/tmp/s8-sing-box", "sing-box binary path")
 	pidFile := flag.String("pid", "/data/local/tmp/s8-gateway.pid", "sing-box PID file")
 	logPath := flag.String("log", "/data/local/tmp/s8-gateway.log", "sing-box log file")
+	logControlPath := flag.String("log-control", "/data/adb/modules/s8_gateway/s8-debug.conf", "debug log control file")
 	metaPath := flag.String("meta", "/data/adb/modules/s8_gateway/s8-panel-meta.json", "panel metadata file")
 	syncPath := flag.String("sync-config", "/data/adb/modules/s8_gateway/s8-sync.json", "cloud sync settings file")
 	clashAddr := flag.String("clash", "127.0.0.1:9090", "sing-box Clash API address")
@@ -44,16 +45,18 @@ func main() {
 		SingBoxBin:     *binPath,
 		PIDFile:        *pidFile,
 		LogPath:        *logPath,
+		LogControlPath: *logControlPath,
 		MetaPath:       *metaPath,
 		XrayBin:        *xrayBin,
 		XrayConfigPath: *xrayCfg,
 		XrayPIDFile:    *xrayPID,
 		XrayLogPath:    *xrayLog,
 	}
+	mgr.CleanupLogs()
 	if changed, err := mgr.NormalizeStoredConfig(); err != nil {
 		log.Printf("[s8-panel] normalize config warning: %v", err)
 	} else if changed {
-		log.Printf("[s8-panel] normalized legacy VMess auto security to aes-128-gcm")
+		log.Printf("[s8-panel] normalized stored gateway configuration")
 	}
 	bal := balancer.NewEngine(mgr, *clashAddr)
 	syncEng := syncer.NewEngine(mgr, *syncPath)

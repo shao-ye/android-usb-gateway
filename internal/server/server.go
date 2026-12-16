@@ -96,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sync/admin/users", s.handleSyncAdminUsers)
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("/api/update/apply", s.handleUpdateApply)
+	mux.HandleFunc("/api/logging", s.handleLogging)
 	mux.HandleFunc("/api/logs", s.handleLogs)
 	mux.Handle("/api/clash/", s.clashProxyHandler())
 	mux.Handle("/", fileSrv)
@@ -973,10 +974,43 @@ func (s *Server) handleDeviceAlias(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	writeJSON(w, 200, map[string]any{
-		"ok":  true,
-		"log": sysinfo.ReadTail(s.Mgr.LogPath, 150),
+		"ok":      true,
+		"log":     sysinfo.ReadTail(s.Mgr.LogPath, 150),
+		"logging": s.Mgr.GetLogSettings(),
 	})
+}
+
+func (s *Server) handleLogging(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, 200, map[string]any{
+			"ok":      true,
+			"logging": s.Mgr.GetLogSettings(),
+		})
+	case http.MethodPost:
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Enabled == nil {
+			writeErr(w, http.StatusBadRequest, "enabled must be a boolean")
+			return
+		}
+		if err := s.Mgr.SetLogEnabled(*req.Enabled); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":      true,
+			"logging": s.Mgr.GetLogSettings(),
+		})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }
 
 func (s *Server) ensureBalancer() *balancer.Engine {

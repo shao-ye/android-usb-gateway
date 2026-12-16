@@ -192,3 +192,48 @@ func TestServerEndpointsAndLANFilter(t *testing.T) {
 		t.Fatalf("expected 200 on /i18n.js, got %d", rrI18n.Code)
 	}
 }
+
+func TestLoggingToggleEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "s8-gateway.json")
+	controlPath := filepath.Join(dir, "s8-debug.conf")
+	logPath := filepath.Join(dir, "s8-gateway.log")
+	if err := os.WriteFile(cfgPath, []byte(`{"outbounds":[],"route":{"rules":[]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{Mgr: &config.Manager{
+		ConfigPath:     cfgPath,
+		LogPath:        logPath,
+		LogControlPath: controlPath,
+	}}
+	h := srv.Handler()
+	remote := "192.168.42.10:50000"
+
+	get := httptest.NewRequest(http.MethodGet, "/api/logging", nil)
+	get.RemoteAddr = remote
+	getRR := httptest.NewRecorder()
+	h.ServeHTTP(getRR, get)
+	if getRR.Code != http.StatusOK || !bytes.Contains(getRR.Body.Bytes(), []byte(`"enabled":false`)) {
+		t.Fatalf("expected logging disabled by default, got %d: %s", getRR.Code, getRR.Body.String())
+	}
+
+	post := httptest.NewRequest(http.MethodPost, "/api/logging", bytes.NewBufferString(`{"enabled":true}`))
+	post.RemoteAddr = remote
+	postRR := httptest.NewRecorder()
+	h.ServeHTTP(postRR, post)
+	if postRR.Code != http.StatusOK || !bytes.Contains(postRR.Body.Bytes(), []byte(`"enabled":true`)) {
+		t.Fatalf("expected logging enabled, got %d: %s", postRR.Code, postRR.Body.String())
+	}
+	control, err := os.ReadFile(controlPath)
+	if err != nil || !bytes.Contains(control, []byte("ENABLED=1")) {
+		t.Fatalf("expected persisted logging control, data=%q err=%v", control, err)
+	}
+
+	postOff := httptest.NewRequest(http.MethodPost, "/api/logging", bytes.NewBufferString(`{"enabled":false}`))
+	postOff.RemoteAddr = remote
+	postOffRR := httptest.NewRecorder()
+	h.ServeHTTP(postOffRR, postOff)
+	if postOffRR.Code != http.StatusOK || !bytes.Contains(postOffRR.Body.Bytes(), []byte(`"enabled":false`)) {
+		t.Fatalf("expected logging disabled, got %d: %s", postOffRR.Code, postOffRR.Body.String())
+	}
+}

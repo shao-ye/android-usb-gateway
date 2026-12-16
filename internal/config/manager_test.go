@@ -126,7 +126,7 @@ func TestMultiPortAndXrayBridgeSync(t *testing.T) {
 	}
 	// Route order: mixed-* rules must precede source_ip_cidr
 	rules := rawCfg["route"].(map[string]any)["rules"].([]any)
-	if rules[2].(map[string]any)["inbound"].([]any)[0] != "mixed-20001" {
+	if len(rules) < 6 || !hasInboundTag(rules[3].(map[string]any), "mixed-20001") || rules[5].(map[string]any)["source_ip_cidr"] == nil {
 		t.Fatalf("expected mixed-20001 rule before source_ip_cidr, got %#v", rules)
 	}
 	xBytes, err := os.ReadFile(xrayCfgPath)
@@ -642,6 +642,131 @@ func TestPerSourceIPDNSSyncAndPruning(t *testing.T) {
 	}
 	if _, hasRules := dnsMap["rules"]; hasRules {
 		t.Fatalf("expected dns.rules removed when all source rules match dns.final, got %#v", dnsMap["rules"])
+	}
+}
+
+func TestGatewayListenerGuards(t *testing.T) {
+	dir := t.TempDir()
+	manager := &Manager{ConfigPath: filepath.Join(dir, "s8-gateway.json"), MetaPath: filepath.Join(dir, "meta.json")}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "magisk-module", "s8-gateway.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manager.ConfigPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		cfg, err := manager.LoadRaw()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules := extractMapSlice(cfg["route"].(map[string]any)["rules"])
+		if len(rules) < 5 || rules[0]["action"] != "hijack-dns" || len(rules[0]) != 2 ||
+			!hasInboundTag(rules[0], "dns-in") || !hasInboundTag(rules[0], "dns-hotspot") {
+			t.Fatalf("dedicated DNS must not depend on sniffing: %v", rules)
+		}
+		ports, _ := json.Marshal(rules[1]["port"])
+		addresses := extractStringSlice(rules[1]["ip_cidr"])
+		if rules[1]["action"] != "reject" || string(ports) != "[12345,12346,12347]" ||
+			strings.Join(addresses, ",") != "127.0.0.0/8,0.0.0.0/32,::1/128,::/128" {
+			t.Fatalf("unexpected local listener guard: %v", rules[1])
+		}
+		if rules[2]["action"] != "sniff" || rules[3]["protocol"] != "dns" || rules[4]["ip_is_private"] != true {
+			t.Fatalf("unexpected routing order: %v", rules)
+		}
+		for _, rule := range rules[2:] {
+			if rule["action"] == "reject" || hasInboundTag(rule, "dns-in") || hasInboundTag(rule, "dns-hotspot") {
+				t.Fatalf("duplicate listener rule: %v", rule)
+			}
+		}
+	}
+	check()
+	legacy, err := manager.LoadRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := legacy["route"].(map[string]any)
+	route["rules"] = append(route["rules"].([]any)[2:], map[string]any{"action": "hijack-dns", "inbound": []string{"dns-in"}})
+	legacyRaw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manager.ConfigPath, legacyRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := manager.NormalizeStoredConfig(); err != nil || !changed {
+		t.Fatalf("legacy migration changed=%t err=%v", changed, err)
+	}
+	check()
+	if err := manager.SaveRules([]RuleSpec{{IPCIDR: []string{"192.0.2.1/32"}, Outbound: "direct"}}, "direct"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SetHotspotOutbound("direct"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SetLocalOutbound("direct"); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, rules, _, err := manager.ExtractSummary(); err != nil || len(rules) != 1 || len(rules[0].IPCIDR) != 1 || rules[0].IPCIDR[0] != "192.0.2.1/32" {
+		t.Fatalf("unexpected user rules: %v, err=%v", rules, err)
+	}
+	if changed, err := manager.NormalizeStoredConfig(); err != nil || changed {
+		t.Fatalf("repeated normalization changed=%t err=%v", changed, err)
+	}
+	delete(route, "default_mark")
+	if _, err := manager.RestoreBundle(&Bundle{GatewayConfig: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	restored, err := manager.LoadRaw()
+	if err != nil || restored["route"].(map[string]any)["default_mark"] != float64(255) {
+		t.Fatalf("missing gateway mark after restore, err=%v", err)
+	}
+}
+
+func TestGatewayGuardsPreserveCustomRules(t *testing.T) {
+	dir := t.TempDir()
+	manager := &Manager{ConfigPath: filepath.Join(dir, "gateway.json"), MetaPath: filepath.Join(dir, "meta.json")}
+	initial := `{
+		"inbounds": [
+			{"type":"tproxy","tag":"s8-tproxy","listen_port":12345},
+			{"type":"direct","tag":"dns-in","listen_port":15353}
+		],
+		"outbounds": [{"type":"direct","tag":"direct"}],
+		"route": {"default_mark":123,"final":"direct","rules":[
+			{"action":"hijack-dns","inbound":"dns-in"},
+			{"action":"reject","ip_cidr":["127.0.0.0/8","0.0.0.0/32","::1/128","::/128"],"port":[8081]}
+		]}
+	}`
+	if err := os.WriteFile(manager.ConfigPath, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.NormalizeStoredConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SaveRules(nil, "direct"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.AssignDevice("192.168.42.77", "direct"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := manager.LoadRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := cfg["route"].(map[string]any)
+	rules := extractMapSlice(route["rules"])
+	if len(rules) != 4 || route["default_mark"] != float64(123) || !hasInboundTag(rules[0], "dns-hotspot") {
+		t.Fatalf("unexpected custom config after edits: %v", route)
+	}
+	for index, want := range []string{"[12345,12347]", "[8081]"} {
+		rule := rules[index+1]
+		ports, _ := json.Marshal(rule["port"])
+		if rule["action"] != "reject" || string(ports) != want {
+			t.Fatalf("expected reject on %s, got %v", want, rule)
+		}
 	}
 }
 
