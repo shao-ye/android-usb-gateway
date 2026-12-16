@@ -133,15 +133,7 @@ func (m *Manager) SetLogEnabled(enabled bool) error {
 	return m.reloadSingBoxUnlocked()
 }
 
-type logBudgetState struct {
-	bytes       int64
-	initialized bool
-}
-
-var logBudgets = struct {
-	sync.Mutex
-	states map[string]*logBudgetState
-}{states: map[string]*logBudgetState{}}
+var logCleanupMu sync.Mutex
 
 func managedLogFile(name string) bool {
 	base := filepath.Base(name)
@@ -166,7 +158,7 @@ func collectManagedLogFiles(dir string) []os.FileInfo {
 	return files
 }
 
-func prepareLogBudgetLocked(dir string) int64 {
+func prepareLogBudget(dir string) int64 {
 	cutoff := time.Now().Add(-DefaultLogRetention)
 	files := collectManagedLogFiles(dir)
 	total := int64(0)
@@ -198,135 +190,21 @@ func prepareLogBudgetLocked(dir string) int64 {
 }
 
 func cleanupLogDirectory(dir string) int64 {
-	logBudgets.Lock()
-	defer logBudgets.Unlock()
-	state := logBudgets.states[dir]
-	if state == nil {
-		state = &logBudgetState{}
-		logBudgets.states[dir] = state
-	}
-	state.bytes = prepareLogBudgetLocked(dir)
-	state.initialized = true
-	return state.bytes
+	logCleanupMu.Lock()
+	defer logCleanupMu.Unlock()
+	return prepareLogBudget(dir)
 }
 
-func reserveLogBytes(dir string, requested int64) int64 {
-	logBudgets.Lock()
-	defer logBudgets.Unlock()
-	state := logBudgets.states[dir]
-	if state == nil {
-		state = &logBudgetState{}
-		logBudgets.states[dir] = state
-	}
-	if !state.initialized {
-		state.bytes = prepareLogBudgetLocked(dir)
-		state.initialized = true
-	}
-	available := DefaultLogMaxBytes - state.bytes
-	if available <= 0 {
-		return 0
-	}
-	if requested > available {
-		requested = available
-	}
-	state.bytes += requested
-	return requested
-}
-
-func releaseLogBytes(dir string, released int64) {
-	if released <= 0 {
-		return
-	}
-	logBudgets.Lock()
-	defer logBudgets.Unlock()
-	if state := logBudgets.states[dir]; state != nil {
-		state.bytes -= released
-		if state.bytes < 0 {
-			state.bytes = 0
-		}
-	}
-}
-
-func rotateLogFile(path string, file **os.File, day *string) error {
-	today := time.Now().Format("20060102")
-	if *day == "" {
-		*day = today
-		return nil
-	}
-	if *day == today {
-		return nil
-	}
-	if err := (*file).Close(); err != nil {
-		return err
-	}
-	rotated := path + "." + *day
-	_ = os.Remove(rotated)
-	if err := os.Rename(path, rotated); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	next, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		return err
-	}
-	*file = next
-	*day = today
-	return nil
-}
-
-type boundedLogWriter struct {
-	mu   sync.Mutex
-	file *os.File
-	path string
-	dir  string
-	day  string
-}
-
-func (w *boundedLogWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(p) == 0 {
-		return 0, nil
-	}
-	oldDay := w.day
-	if err := rotateLogFile(w.path, &w.file, &w.day); err != nil {
-		return 0, err
-	}
-	if oldDay != w.day {
-		cleanupLogDirectory(w.dir)
-	}
-	allowed := reserveLogBytes(w.dir, int64(len(p)))
-	if allowed <= 0 {
-		return len(p), nil
-	}
-	written, err := w.file.Write(p[:int(allowed)])
-	if written < int(allowed) {
-		releaseLogBytes(w.dir, allowed-int64(written))
-	}
-	if err != nil {
-		return written, err
-	}
-	return len(p), nil
-}
-
-func (w *boundedLogWriter) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.file.Close()
-}
-
-func (m *Manager) openProcessLogWriter(path string) (io.Writer, func() error, error) {
+// openProcessLogFile returns a real *os.File (/dev/null when disabled, O_APPEND log file when enabled)
+// so os/exec passes the kernel fd directly to child cores without a Go pipe. That keeps sing-box/Xray
+// completely immune to SIGPIPE when s8-panel hot-restarts or upgrades.
+func (m *Manager) openProcessLogFile(path string) (*os.File, error) {
 	enabled, _ := m.loadLogSettingsUnlocked()
 	if !enabled {
-		return io.Discard, func() error { return nil }, nil
+		return os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	}
-	dir := filepath.Dir(path)
-	cleanupLogDirectory(dir)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		return nil, nil, err
-	}
-	writer := &boundedLogWriter{file: file, path: path, dir: dir, day: time.Now().Format("20060102")}
-	return writer, writer.Close, nil
+	cleanupLogDirectory(filepath.Dir(path))
+	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 }
 
 func (m *Manager) notifyChange(reason string) {
@@ -2516,6 +2394,17 @@ func ensureGatewayListenerRules(cfg map[string]any) bool {
 		route["default_mark"] = 255
 		changed = true
 	}
+	if _, exists := route["default_domain_resolver"]; !exists {
+		if dnsMap, ok := cfg["dns"].(map[string]any); ok {
+			for _, srv := range extractMapSlice(dnsMap["servers"]) {
+				if srv["tag"] == "dns_direct" {
+					route["default_domain_resolver"] = "dns_direct"
+					changed = true
+					break
+				}
+			}
+		}
+	}
 	var ordered []any
 	if len(dnsTags) != 0 {
 		ordered = append(ordered, map[string]any{"inbound": dnsTags, "action": "hijack-dns"})
@@ -2972,27 +2861,24 @@ func (m *Manager) reloadXrayUnlocked(start bool) error {
 	if logPath == "" {
 		logPath = "/data/local/tmp/s8-xray.log"
 	}
-	logWriter, closeLog, err := m.openProcessLogWriter(logPath)
+	logFile, err := m.openProcessLogFile(logPath)
 	if err != nil {
 		return fmt.Errorf("无法打开 xray 日志文件: %w", err)
 	}
+	defer logFile.Close()
 	devNull, _ := os.Open(os.DevNull)
 	if devNull != nil {
 		defer devNull.Close()
 	}
 	cmd := exec.Command(m.XrayBin, "run", "-c", m.XrayConfigPath)
 	cmd.Stdin = devNull
-	cmd.Stdout = logWriter
-	cmd.Stderr = logWriter
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
-		_ = closeLog()
 		return fmt.Errorf("启动 xray 失败: %w", err)
 	}
 	pid := cmd.Process.Pid
-	go func() {
-		_ = cmd.Wait()
-		_ = closeLog()
-	}()
+	go func() { _ = cmd.Wait() }()
 	if m.XrayPIDFile != "" {
 		_ = os.WriteFile(m.XrayPIDFile, []byte(strconv.Itoa(pid)+"\n"), 0644)
 	}
@@ -3408,6 +3294,7 @@ func (m *Manager) validateWriteReloadUnlocked(cfg map[string]any) error {
 
 	if m.SingBoxBin != "" {
 		cmd := exec.Command(m.SingBoxBin, "check", "-c", tmpPath)
+		cmd.Env = append(os.Environ(), "ENABLE_DEPRECATED_MISSING_DOMAIN_RESOLVER=true")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("sing-box 配置校验失败: %v (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -3447,10 +3334,11 @@ func (m *Manager) reloadSingBoxUnlocked() error {
 	if logPath == "" {
 		logPath = "/data/local/tmp/s8-gateway.log"
 	}
-	logWriter, closeLog, err := m.openProcessLogWriter(logPath)
+	logFile, err := m.openProcessLogFile(logPath)
 	if err != nil {
 		return fmt.Errorf("无法打开 sing-box 日志文件: %w", err)
 	}
+	defer logFile.Close()
 
 	devNull, _ := os.Open(os.DevNull)
 	if devNull != nil {
@@ -3458,18 +3346,15 @@ func (m *Manager) reloadSingBoxUnlocked() error {
 	}
 
 	cmd := exec.Command(m.SingBoxBin, "run", "-c", m.ConfigPath)
+	cmd.Env = append(os.Environ(), "ENABLE_DEPRECATED_MISSING_DOMAIN_RESOLVER=true")
 	cmd.Stdin = devNull
-	cmd.Stdout = logWriter
-	cmd.Stderr = logWriter
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
-		_ = closeLog()
 		return fmt.Errorf("重启 sing-box 失败: %w", err)
 	}
 	pid := cmd.Process.Pid
-	go func() {
-		_ = cmd.Wait()
-		_ = closeLog()
-	}()
+	go func() { _ = cmd.Wait() }()
 	if m.PIDFile != "" {
 		_ = os.WriteFile(m.PIDFile, []byte(strconv.Itoa(pid)+"\n"), 0644)
 	}

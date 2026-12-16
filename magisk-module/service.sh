@@ -3,9 +3,6 @@ MODDIR=${0%/*}
 LOG=/data/local/tmp/s8-gateway-service.log
 WLOG=/data/local/tmp/s8-watchdog.log
 LOGCFG="$MODDIR/s8-debug.conf"
-# The two optional core writers share the 5 GiB total budget.
-# Leave headroom for panel/service logs under the aggregate 5 GiB budget.
-DEBUG_LOG_MAX_BYTES=2147483648
 LOG_TOTAL_MAX_BYTES=5368709120
 LOG_DAYFILE=/data/local/tmp/s8-log-day
 PIDFILE=/data/local/tmp/s8-gateway.pid
@@ -121,20 +118,10 @@ start_core_with_log() {
   pidfile="$4"
   load_log_settings
   if [ "$DEBUG_LOG_ENABLED" = "1" ]; then
-    pipe="${outfile}.$$.$RANDOM.pipe"
-    rm -f "$pipe"
-    if mkfifo "$pipe" 2>/dev/null; then
-      (
-        /system/bin/head -c "$DEBUG_LOG_MAX_BYTES" "$pipe" > "$outfile"
-        /system/bin/cat "$pipe" >/dev/null
-        rm -f "$pipe"
-      ) &
-      "$bin" run -c "$cfg" >"$pipe" 2>&1 &
-    else
-      "$bin" run -c "$cfg" >/dev/null 2>&1 &
-    fi
+    # Open in O_APPEND (>>) directly so copytruncate / truncation frees blocks with zero pipe/SIGPIPE risk.
+    "$bin" run -c "$cfg" >>"$outfile" 2>&1 </dev/null &
   else
-    "$bin" run -c "$cfg" >/dev/null 2>&1 &
+    "$bin" run -c "$cfg" >/dev/null 2>&1 </dev/null &
   fi
   echo $! > "$pidfile"
 }
@@ -145,12 +132,11 @@ cleanup_logs() {
   if [ -z "$previous" ]; then
     echo "$today" > "$LOG_DAYFILE"
   elif [ "$previous" != "$today" ]; then
-    # Close writers before moving active files, so no old inode keeps receiving data.
-    killall s8-sing-box s8-xray s8-panel 2>/dev/null || true
-    sleep 1
+    # Copytruncate daily without killing active sing-box/xray/panel processes (zero midnight disconnect).
     for f in /data/local/tmp/s8-gateway.log /data/local/tmp/s8-xray.log /data/local/tmp/s8-panel.log /data/local/tmp/s8-watchdog.log; do
       if [ -f "$f" ] && [ -s "$f" ]; then
-        mv "$f" "$f.$previous" 2>/dev/null || : > "$f"
+        cp "$f" "$f.$previous" 2>/dev/null || true
+        : > "$f"
       fi
     done
     [ -f /data/local/tmp/s8-gateway-service.log ] && : > /data/local/tmp/s8-gateway-service.log
@@ -677,7 +663,7 @@ ensure_services() {
     fi
   fi
   if [ -x "$PANELBIN" ] && ! pidof s8-panel >/dev/null 2>&1; then
-    "$PANELBIN" -listen 0.0.0.0:8090 -config "$MODDIR/s8-gateway.json" -bin "$BIN" -pid "$PIDFILE" -log /data/local/tmp/s8-gateway.log -meta "$MODDIR/s8-panel-meta.json" -clash 127.0.0.1:9090 -xray-bin "$XRAYBIN" -xray-config "$XRAYCFG" -xray-pid "$XRAYPID" -xray-log /data/local/tmp/s8-xray.log </dev/null >/data/local/tmp/s8-panel.log 2>&1 &
+    "$PANELBIN" -listen 0.0.0.0:8090 -config "$MODDIR/s8-gateway.json" -bin "$BIN" -pid "$PIDFILE" -log /data/local/tmp/s8-gateway.log -meta "$MODDIR/s8-panel-meta.json" -clash 127.0.0.1:9090 -xray-bin "$XRAYBIN" -xray-config "$XRAYCFG" -xray-pid "$XRAYPID" -xray-log /data/local/tmp/s8-xray.log </dev/null >>/data/local/tmp/s8-panel.log 2>&1 &
     echo $! > "$PANELPID"
     echo "[watchdog] $(date) s8-panel pid $! started" >>"$WLOG"
   fi
