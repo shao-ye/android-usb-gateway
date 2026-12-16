@@ -117,6 +117,7 @@ type Engine struct {
 	ProbeFn       func(ctx context.Context, tag string) (int64, error)
 	SwitchFn      func(ctx context.Context, groupTag, memberTag string) error
 	QueryNowFn    func(ctx context.Context, groupTag string) (string, error)
+	QueryAllNowFn func(ctx context.Context) (map[string]string, error)
 	ActiveConnsFn func(ctx context.Context) (map[string]int, error)
 	NowFn         func() time.Time
 	RecheckDelay  time.Duration
@@ -143,6 +144,7 @@ func NewEngine(mgr *config.Manager, clashAddr string) *Engine {
 	e.SwitchFn = e.clashSwitchSelector
 	e.QueryNowFn = e.clashQuerySelectorNow
 	if clashAddr != "" {
+		e.QueryAllNowFn = e.clashQueryAllSelectorsNow
 		e.ActiveConnsFn = e.clashActiveGroupConns
 	}
 	return e
@@ -509,14 +511,35 @@ func (e *Engine) SelectManual(ctx context.Context, groupTag, memberTag string) e
 
 // Snapshot returns current evaluation metrics and switch history for all configured groups.
 func (e *Engine) Snapshot(ctx context.Context) []GroupStatus {
-	e.refreshActivity(ctx)
+	var allNow map[string]string
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		e.refreshActivity(ctx)
+	}()
+	if e.QueryAllNowFn != nil && e.ClashAddr != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if m, err := e.QueryAllNowFn(ctx); err == nil {
+				allNow = m
+			}
+		}()
+	}
+	wg.Wait()
+
 	now := e.now()
 	ms := e.Mgr.LoadMeta()
 	out := make([]GroupStatus, 0, len(ms.Groups))
 	for _, rawG := range ms.Groups {
 		g := rawG.Normalized()
 		eff := g.Current
-		if e.QueryNowFn != nil && e.ClashAddr != "" {
+		if allNow != nil {
+			if liveNow := allNow[g.Tag]; liveNow != "" {
+				eff = liveNow
+			}
+		} else if e.QueryNowFn != nil && e.ClashAddr != "" {
 			if liveNow, err := e.QueryNowFn(ctx, g.Tag); err == nil && liveNow != "" {
 				eff = liveNow
 			}
@@ -841,6 +864,40 @@ func (e *Engine) clashSwitchSelector(ctx context.Context, groupTag, memberTag st
 		return fmt.Errorf("Clash API 切换失败 HTTP %d: %s", resp.StatusCode, string(bytes.TrimSpace(body)))
 	}
 	return nil
+}
+
+func (e *Engine) clashQueryAllSelectorsNow(ctx context.Context) (map[string]string, error) {
+	if e.ClashAddr == "" {
+		return nil, fmt.Errorf("Clash API 未启用")
+	}
+	u := fmt.Sprintf("http://%s/proxies", e.ClashAddr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Proxies map[string]struct {
+			Now string `json:"now"`
+		} `json:"proxies"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	res := make(map[string]string, len(out.Proxies))
+	for tag, p := range out.Proxies {
+		if p.Now != "" {
+			res[tag] = p.Now
+		}
+	}
+	return res, nil
 }
 
 func (e *Engine) clashQuerySelectorNow(ctx context.Context, groupTag string) (string, error) {

@@ -63,6 +63,9 @@
 
       'ov.dev_title': '接入设备与出口分配',
       'ov.dev_add': '+ 手动分配 IP',
+      'ov.auto_refresh_on': '自动刷新 3s',
+      'ov.auto_refresh_off': '自动刷新已暂停',
+      'ov.auto_refresh_title': '点击开启或暂停每 3 秒自动刷新设备连接状态（切到后台或其它页面会自动暂停）',
       'ov.dev_hint': '修改任意设备的出口节点后，会自动校验 <code>sing-box check</code> 并热重载生效。',
       'ov.th_ip': '设备 IP',
       'ov.th_alias': '备注 / 主机名',
@@ -326,6 +329,7 @@
 
       // Groups
       'grp.title': '智能代理组（多维评分 + 无感热切换）',
+      'grp.auto_refresh_title': '点击开启或暂停每 3 秒自动刷新代理组健康状态与活跃连接（编辑弹窗打开或切到后台时自动暂停）',
       'grp.new': '+ 新建代理组',
       'grp.eval_all': '立即全部评估',
       'grp.refresh': '刷新状态',
@@ -697,6 +701,9 @@
 
       'ov.dev_title': 'Connected Devices & Egress Assignment',
       'ov.dev_add': '+ Assign IP Manually',
+      'ov.auto_refresh_on': 'Live 3s',
+      'ov.auto_refresh_off': 'Live Paused',
+      'ov.auto_refresh_title': 'Toggle 3s auto-refresh for device status (auto-pauses in background or other tabs)',
       'ov.dev_hint': 'Changing a device egress automatically runs <code>sing-box check</code> and hot-reloads the gateway.',
       'ov.th_ip': 'Device IP',
       'ov.th_alias': 'Label / Hostname',
@@ -960,6 +967,7 @@
 
       // Groups
       'grp.title': 'Smart Proxy Groups (Multi-Factor Scoring + Hot-Failover)',
+      'grp.auto_refresh_title': 'Toggle 3s auto-refresh for group health & active connections (auto-pauses when modal is open or in background)',
       'grp.new': '+ New Group',
       'grp.eval_all': 'Evaluate All',
       'grp.refresh': 'Refresh',

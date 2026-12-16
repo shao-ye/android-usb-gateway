@@ -152,6 +152,10 @@ func (s *Server) SyncDeviceMACs() {
 	arpPath, leasePath := s.arpAndLeasePaths()
 	devs := sysinfo.ReadDevices(arpPath, leasePath)
 	leases := sysinfo.ReadDHCPLeases("/data/misc/dhcp/dnsmasq.leases", leasePath)
+	s.syncDeviceMACsWith(devs, leases)
+}
+
+func (s *Server) syncDeviceMACsWith(devs []sysinfo.Device, leases map[string]sysinfo.DHCPLease) {
 	seenIP := map[string]bool{}
 	var obs []config.ObservedDevice
 	for _, d := range devs {
@@ -224,16 +228,16 @@ func (s *Server) lookupMACAndHost(ip string) (string, string) {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	s.SyncDeviceMACs()
 	arpPath, leasePath := s.arpAndLeasePaths()
+	devices := sysinfo.ReadDevices(arpPath, leasePath)
+	leases := sysinfo.ReadDHCPLeases("/data/misc/dhcp/dnsmasq.leases", leasePath)
+	s.syncDeviceMACsWith(devices, leases)
 	obs, rules, finalOb, err := s.Mgr.ExtractSummary()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	meta := s.Mgr.LoadMeta()
-	devices := sysinfo.ReadDevices(arpPath, leasePath)
-	leases := sysinfo.ReadDHCPLeases("/data/misc/dhcp/dnsmasq.leases", leasePath)
 	bindingByLastIP := map[string]config.MACBinding{}
 	for _, b := range meta.MACBindings {
 		if b.LastIP != "" {

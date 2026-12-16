@@ -63,6 +63,9 @@
         <div class="box-head">
           <h2 data-i18n="ov.dev_title">接入设备与出口分配</h2>
           <div class="actions">
+            <button type="button" class="live-toggle on" id="btnOverviewAutoRefresh" onclick="toggleOverviewAutoRefresh()" data-i18n-title="ov.auto_refresh_title">
+              <span class="live-dot"></span><span id="overviewAutoRefreshLabel" data-i18n="ov.auto_refresh_on">自动刷新 3s</span>
+            </button>
             <button class="btn" onclick="openAddDeviceModal()" data-i18n="ov.dev_add">+ 手动分配 IP</button>
             <button class="btn secondary" onclick="refreshAll()" data-i18n="common.refresh">刷新</button>
           </div>
@@ -177,6 +180,9 @@
         <div class="box-head">
           <h2 data-i18n="grp.title">智能代理组（多维评分 + 无感热切换）</h2>
           <div class="actions">
+            <button type="button" class="live-toggle on" id="btnGroupsAutoRefresh" onclick="toggleGroupsAutoRefresh()" data-i18n-title="grp.auto_refresh_title">
+              <span class="live-dot"></span><span id="groupsAutoRefreshLabel" data-i18n="ov.auto_refresh_on">自动刷新 3s</span>
+            </button>
             <button class="btn" onclick="openGroupModal(null)" data-i18n="grp.new">+ 新建代理组</button>
             <button class="btn secondary" id="btnToggleAllGroups" onclick="toggleAllGroups()" data-i18n="grp.expand_all">全部展开</button>
             <button class="btn secondary" onclick="evaluateAllGroups()" data-i18n="grp.eval_all">立即全部评估</button>

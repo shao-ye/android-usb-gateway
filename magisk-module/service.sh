@@ -29,6 +29,8 @@ RNDIS_HOST_MAC="02:42:42:00:00:02"
 # Optional secondary routed subnet behind the USB host (e.g. VMware VMnet)
 EXTRA_SUBNET="192.168.101.0/24"
 EXTRA_NEXTHOP="192.168.42.252"
+# Optional LAN port forward: wlan0:<port> -> USB host ($EXTRA_NEXTHOP:<port>)
+LAN_FWD_PORT="9080"
 
 SDK=$(getprop ro.build.version.sdk 2>/dev/null)
 case "$SDK" in
@@ -258,6 +260,15 @@ ensure_rules() {
       ipt -t nat -C POSTROUTING -s "$EXTRA_SUBNET" -o "$wan" -j MASQUERADE 2>/dev/null || ipt -t nat -A POSTROUTING -s "$EXTRA_SUBNET" -o "$wan" -j MASQUERADE 2>/dev/null || true
     fi
   done
+
+  # Optional LAN port forward: wlan0:$LAN_FWD_PORT -> USB host ($EXTRA_NEXTHOP:$LAN_FWD_PORT)
+  # SNAT to $RNDIS_GW_IP avoids LAN/VPN subnet conflicts; inserted at top of FORWARD before tetherctrl_FORWARD DROP.
+  if [ -n "$LAN_FWD_PORT" ] && [ -n "$EXTRA_NEXTHOP" ]; then
+    ipt -t nat -C PREROUTING -i wlan0 -p tcp --dport "$LAN_FWD_PORT" -j DNAT --to-destination "${EXTRA_NEXTHOP}:${LAN_FWD_PORT}" 2>/dev/null || ipt -t nat -I PREROUTING 1 -i wlan0 -p tcp --dport "$LAN_FWD_PORT" -j DNAT --to-destination "${EXTRA_NEXTHOP}:${LAN_FWD_PORT}" 2>/dev/null || true
+    ipt -t nat -C POSTROUTING -o "$USB_IF" -p tcp -d "$EXTRA_NEXTHOP" --dport "$LAN_FWD_PORT" -j SNAT --to-source "$RNDIS_GW_IP" 2>/dev/null || ipt -t nat -I POSTROUTING 1 -o "$USB_IF" -p tcp -d "$EXTRA_NEXTHOP" --dport "$LAN_FWD_PORT" -j SNAT --to-source "$RNDIS_GW_IP" 2>/dev/null || true
+    ipt -C FORWARD -i wlan0 -o "$USB_IF" -p tcp -d "$EXTRA_NEXTHOP" --dport "$LAN_FWD_PORT" -j ACCEPT 2>/dev/null || ipt -I FORWARD 1 -i wlan0 -o "$USB_IF" -p tcp -d "$EXTRA_NEXTHOP" --dport "$LAN_FWD_PORT" -j ACCEPT 2>/dev/null || true
+    ipt -C FORWARD -i "$USB_IF" -o wlan0 -p tcp -s "$EXTRA_NEXTHOP" --sport "$LAN_FWD_PORT" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || ipt -I FORWARD 1 -i "$USB_IF" -o wlan0 -p tcp -s "$EXTRA_NEXTHOP" --sport "$LAN_FWD_PORT" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
+  fi
 
   # Dual-WAN cellular support & strict anti-leak firewall when LOCK_WIFI=1
   if [ "$CELL_ENABLED" = "1" ]; then

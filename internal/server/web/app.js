@@ -1,9 +1,15 @@
-let state = { status: null, outbounds: [], rules: [], groups: [], subscriptions: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1', subExpanded: JSON.parse(localStorage.getItem('s8_sub_expanded') || '{}'), grpExpanded: JSON.parse(localStorage.getItem('s8_grp_expanded') || '{}') };
+let state = { status: null, outbounds: [], rules: [], groups: [], subscriptions: [], finalOutbound: '', ports: {}, xrayNodes: {}, testResults: {}, connByIP: {}, localConnCount: 0, hotspotConnCount: 0, hotspotExpanded: localStorage.getItem('s8_hotspot_expanded') === '1', overviewAutoRefresh: localStorage.getItem('s8_overview_auto_refresh') !== '0', groupsAutoRefresh: localStorage.getItem('s8_groups_auto_refresh') !== '0', subExpanded: JSON.parse(localStorage.getItem('s8_sub_expanded') || '{}'), grpExpanded: JSON.parse(localStorage.getItem('s8_grp_expanded') || '{}') };
 let editingReplace = false;
 let editingOldTag = '';
 let editingGroupOldTag = '';
 let editingSubId = '';
 const subTestState = {};
+const groupGeoProgress = {};
+const OVERVIEW_LIVE_INTERVAL_MS = 3000;
+let overviewLiveTimer = null;
+let overviewLiveInFlight = false;
+let groupsLiveInFlight = false;
+let pendingDevicesRebuild = false;
 
 document.querySelectorAll('#tabs .tab').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -11,6 +17,7 @@ document.querySelectorAll('#tabs .tab').forEach(btn => {
     document.querySelectorAll('.panel').forEach(p => p.classList.add('hidden'));
     btn.classList.add('active');
     document.getElementById('tab-' + btn.dataset.tab).classList.remove('hidden');
+    if (btn.dataset.tab === 'overview' && state.overviewAutoRefresh) { refreshOverviewLive(); }
     if (btn.dataset.tab === 'groups') { loadGroups(); }
     if (btn.dataset.tab === 'sync') { loadSyncTab(); }
     if (btn.dataset.tab === 'live') { loadClashConnections(); loadLogs(); }
@@ -117,12 +124,153 @@ function outboundOptions(selected) {
   }).join('');
 }
 
+function updateConnCountsFromClash(clash) {
+  const counts = {};
+  let localCount = 0;
+  let hotspotCount = 0;
+  const conns = (clash && clash.connections) ? clash.connections : [];
+  for (const c of conns) {
+    const m = (c && c.metadata) ? c.metadata : {};
+    if (m.inboundName === 's8-local-tproxy') {
+      localCount++;
+      continue;
+    }
+    if (m.inboundName === 's8-hotspot-tproxy') {
+      hotspotCount++;
+    }
+    if (m.sourceIP) counts[m.sourceIP] = (counts[m.sourceIP] || 0) + 1;
+  }
+  state.connByIP = counts;
+  state.localConnCount = localCount;
+  state.hotspotConnCount = hotspotCount;
+}
+
+function renderOverviewAutoRefreshBtn() {
+  const btn = document.getElementById('btnOverviewAutoRefresh');
+  const lbl = document.getElementById('overviewAutoRefreshLabel');
+  if (!btn || !lbl) return;
+  const on = !!state.overviewAutoRefresh;
+  btn.classList.toggle('on', on);
+  btn.title = t('ov.auto_refresh_title');
+  lbl.textContent = on ? t('ov.auto_refresh_on') : t('ov.auto_refresh_off');
+}
+
+function toggleOverviewAutoRefresh() {
+  state.overviewAutoRefresh = !state.overviewAutoRefresh;
+  try { localStorage.setItem('s8_overview_auto_refresh', state.overviewAutoRefresh ? '1' : '0'); } catch (_) {}
+  renderOverviewAutoRefreshBtn();
+  if (state.overviewAutoRefresh) {
+    refreshOverviewLive();
+  }
+}
+
+function isOverviewLiveActive() {
+  if (!state.overviewAutoRefresh || document.hidden) return false;
+  const ovTab = document.getElementById('tab-overview');
+  if (!ovTab || ovTab.classList.contains('hidden')) return false;
+  const overlay = document.getElementById('loadingOverlay');
+  if (overlay && !overlay.classList.contains('hidden')) return false;
+  return true;
+}
+
+async function refreshOverviewLive() {
+  if (overviewLiveInFlight || !state.status) return;
+  if (document.hidden) return;
+  const ovTab = document.getElementById('tab-overview');
+  if (!ovTab || ovTab.classList.contains('hidden')) return;
+  const overlay = document.getElementById('loadingOverlay');
+  if (overlay && !overlay.classList.contains('hidden')) return;
+  overviewLiveInFlight = true;
+  try {
+    const [st, clash] = await Promise.all([
+      api('/api/status'),
+      fetch('/api/clash/connections', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null)
+    ]);
+    state.status = st;
+    updateConnCountsFromClash(clash);
+    renderStatus({ live: true });
+    renderDevices({ live: true });
+  } catch (e) {
+    const dot = document.getElementById('healthDot');
+    if (dot) dot.className = 'dot err';
+  } finally {
+    overviewLiveInFlight = false;
+  }
+}
+
+function renderGroupsAutoRefreshBtn() {
+  const btn = document.getElementById('btnGroupsAutoRefresh');
+  const lbl = document.getElementById('groupsAutoRefreshLabel');
+  if (!btn || !lbl) return;
+  const on = !!state.groupsAutoRefresh;
+  btn.classList.toggle('on', on);
+  btn.title = t('grp.auto_refresh_title');
+  lbl.textContent = on ? t('ov.auto_refresh_on') : t('ov.auto_refresh_off');
+}
+
+function toggleGroupsAutoRefresh() {
+  state.groupsAutoRefresh = !state.groupsAutoRefresh;
+  try { localStorage.setItem('s8_groups_auto_refresh', state.groupsAutoRefresh ? '1' : '0'); } catch (_) {}
+  renderGroupsAutoRefreshBtn();
+  if (state.groupsAutoRefresh) {
+    refreshGroupsLive();
+  }
+}
+
+function isGroupsLiveActive() {
+  if (!state.groupsAutoRefresh || document.hidden) return false;
+  const grpTab = document.getElementById('tab-groups');
+  if (!grpTab || grpTab.classList.contains('hidden')) return false;
+  const overlay = document.getElementById('loadingOverlay');
+  if (overlay && !overlay.classList.contains('hidden')) return false;
+  const modal = document.getElementById('groupModal');
+  if (modal && !modal.classList.contains('hidden')) return false;
+  return true;
+}
+
+async function refreshGroupsLive() {
+  if (groupsLiveInFlight || !isGroupsLiveActive()) return;
+  groupsLiveInFlight = true;
+  try {
+    const res = await fetch('/api/groups', { cache: 'no-store' }).then(r => r.ok ? r.json() : null);
+    if (res && res.ok !== false && Array.isArray(res.groups)) {
+      state.groups = res.groups;
+      renderGroups({ live: true });
+    }
+  } catch (_) {
+    // Silent retry on next 3s tick
+  } finally {
+    groupsLiveInFlight = false;
+  }
+}
+
+function startOverviewAutoRefresh() {
+  if (overviewLiveTimer) clearInterval(overviewLiveTimer);
+  overviewLiveTimer = setInterval(() => {
+    if (isOverviewLiveActive()) {
+      refreshOverviewLive();
+    } else if (isGroupsLiveActive()) {
+      refreshGroupsLive();
+    }
+  }, OVERVIEW_LIVE_INTERVAL_MS);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    if (isOverviewLiveActive()) {
+      refreshOverviewLive();
+    } else if (isGroupsLiveActive()) {
+      refreshGroupsLive();
+    }
+  }
+});
+
 async function refreshAll() {
   try {
     const [st, cfg, clash, grpRes] = await Promise.all([
       api('/api/status'),
       api('/api/config'),
-      fetch('/api/clash/connections').then(r => r.ok ? r.json() : null).catch(() => null),
+      fetch('/api/clash/connections', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null),
       fetch('/api/groups').then(r => r.ok ? r.json() : null).catch(() => null)
     ]);
     state.status = st;
@@ -134,26 +282,10 @@ async function refreshAll() {
     state.xrayNodes = cfg.xray_nodes || {};
     state.subscriptions = cfg.subscriptions || [];
     state.testResults = cfg.test_results || {};
-    const counts = {};
-    let localCount = 0;
-    let hotspotCount = 0;
-    const conns = (clash && clash.connections) ? clash.connections : [];
-    for (const c of conns) {
-      const m = (c && c.metadata) ? c.metadata : {};
-      if (m.inboundName === 's8-local-tproxy') {
-        localCount++;
-        continue;
-      }
-      if (m.inboundName === 's8-hotspot-tproxy') {
-        hotspotCount++;
-      }
-      if (m.sourceIP) counts[m.sourceIP] = (counts[m.sourceIP] || 0) + 1;
-    }
-    state.connByIP = counts;
-    state.localConnCount = localCount;
-    state.hotspotConnCount = hotspotCount;
+    updateConnCountsFromClash(clash);
+    pendingDevicesRebuild = false;
     renderStatus();
-    renderDevices();
+    renderDevices({ live: false });
     renderSubscriptions();
     renderNodes();
     renderGroups();
@@ -166,7 +298,7 @@ async function refreshAll() {
   }
 }
 
-function renderStatus() {
+function renderStatus(opts = {}) {
   const s = state.status;
   if (!s) return;
   const dot = document.getElementById('healthDot');
@@ -189,12 +321,17 @@ function renderStatus() {
     (s.xray_count > 0 ? ` <span class="badge ${s.xray_running ? 'ok' : 'err'}">xray ${s.xray_running ? 'PID ' + s.xray_pid : escapeHtml(t('ov.xray_stopped'))}</span>` : '');
   document.getElementById('stRndis').textContent = s.rndis_ip || '-';
   const wlanEl = document.getElementById('stWlan');
-  if (wlanIPOnly) {
-    const safeIP = escapeHtml(wlanIPOnly);
-    wlanEl.innerHTML = `<div class="ip-row"><span class="ip-highlight">${safeIP}</span><button type="button" class="btn secondary sm" onclick="copyText('${safeIP}', t('ov.wlan_label'))">${escapeHtml(t('ov.copy_ip'))}</button></div>` +
-      `<span class="sub-meta" title="${escapeHtml(t('ov.wlan_forward_title'))}">${escapeHtml(t('ov.wlan_forward', { ip: safeIP }))}</span>`;
-  } else {
-    wlanEl.innerHTML = `<span class="badge warn">${escapeHtml(t('ov.wlan_disconnected'))}</span>`;
+  const curLang = I18N.getLang();
+  if (!opts.live || wlanEl.dataset.wlanIp !== wlanIPOnly || wlanEl.dataset.lang !== curLang) {
+    wlanEl.dataset.wlanIp = wlanIPOnly;
+    wlanEl.dataset.lang = curLang;
+    if (wlanIPOnly) {
+      const safeIP = escapeHtml(wlanIPOnly);
+      wlanEl.innerHTML = `<div class="ip-row"><span class="ip-highlight">${safeIP}</span><button type="button" class="btn secondary sm" onclick="copyText('${safeIP}', t('ov.wlan_label'))">${escapeHtml(t('ov.copy_ip'))}</button></div>` +
+        `<span class="sub-meta" title="${escapeHtml(t('ov.wlan_forward_title'))}">${escapeHtml(t('ov.wlan_forward', { ip: safeIP }))}</span>`;
+    } else {
+      wlanEl.innerHTML = `<span class="badge warn">${escapeHtml(t('ov.wlan_disconnected'))}</span>`;
+    }
   }
   document.getElementById('stFinal').textContent = s.final_outbound || '-';
   const verBadge = document.getElementById('panelVerBadge');
@@ -215,10 +352,10 @@ function renderStatus() {
       bEl.innerHTML = `<span class="badge ${capCls}">${b.capacity}% · ${b.temp_c.toFixed(1)}℃</span> ${protBadge}<span class="sub-meta">${escapeHtml(batStatus)} · ${ma} · ${b.voltage_mv}mV${escapeHtml(healthStr)}</span>`;
     }
   }
-  renderCellular();
+  renderCellular(opts);
 }
 
-function renderCellular() {
+function renderCellular(opts = {}) {
   const s = state.status;
   if (!s) return;
   const ci = s.cellular || {};
@@ -236,7 +373,9 @@ function renderCellular() {
   const hint = document.getElementById('cellInfoHint');
   if (!badge || !btnToggle) return;
 
-  if (chk) chk.checked = lockWiFi;
+  if (chk && (!opts.live || enabled) && document.activeElement !== chk) {
+    chk.checked = lockWiFi;
+  }
   if (enabled) {
     if (ci.active) {
       badge.className = 'badge ok';
@@ -363,34 +502,154 @@ function formatDevState(st) {
   return `<span class="badge" title="${escapeHtml(st || '')}">${escapeHtml(t('ov.st_offline'))}</span>`;
 }
 
-function renderDevices() {
+function syncLiveSelectValue(sel, newServerOb, onChangeFn) {
+  if (!sel) return;
+  const prevServerOb = sel.dataset.serverOb || '';
+  const wasDirty = prevServerOb !== '' && sel.value !== prevServerOb;
+  sel.dataset.serverOb = newServerOb;
+  if (!wasDirty && document.activeElement !== sel && sel.value !== newServerOb) {
+    sel.value = newServerOb;
+    syncElementTitle(sel);
+  }
+  if (typeof onChangeFn === 'function') {
+    onChangeFn(newServerOb);
+  }
+}
+
+function patchDevicesInPlace(tb, ctx) {
+  const { st, localOb, localStateHtml, localCurrentHtml, hsSubLeft, hsStateHtml, hsCurrentHtml, hsToggleText, hotspotDevs, usbDevs, hsOb } = ctx;
+  const localRowEl = tb.querySelector('tr[data-row-id="local"]');
+  if (localRowEl) {
+    const stCell = localRowEl.querySelector('[data-slot="state"]');
+    if (stCell) stCell.innerHTML = localStateHtml;
+    const curCell = localRowEl.querySelector('[data-slot="current"]');
+    if (curCell) curCell.innerHTML = localCurrentHtml;
+    syncLiveSelectValue(document.getElementById('local-ob-sel'), localOb, onLocalSelectChange);
+  }
+  const hsRowEl = tb.querySelector('tr[data-row-id="hotspot"]');
+  if (hsRowEl) {
+    const toggleBtn = hsRowEl.querySelector('[data-slot="hs-toggle"]');
+    if (toggleBtn && hsToggleText) toggleBtn.textContent = hsToggleText;
+    const subEl = hsRowEl.querySelector('[data-slot="hs-sub"]');
+    if (subEl) subEl.textContent = hsSubLeft;
+    const stCell = hsRowEl.querySelector('[data-slot="state"]');
+    if (stCell) stCell.innerHTML = hsStateHtml;
+    const curCell = hsRowEl.querySelector('[data-slot="current"]');
+    if (curCell) curCell.innerHTML = hsCurrentHtml;
+    syncLiveSelectValue(document.getElementById('hotspot-ob-sel'), hsOb, onHotspotSelectChange);
+  }
+  const patchDev = (d, rowKey) => {
+    const rowEl = tb.querySelector(`tr[data-row-id="dev:${CSS.escape(d.ip)}"]`);
+    if (!rowEl) return;
+    const cnt = state.connByIP[d.ip] || 0;
+    const isDirect = d.outbound === 'direct';
+    const obBadge = isDirect ? `<span class="badge warn">${escapeHtml(t('common.direct_badge'))}</span>` : `<span class="badge ok">● ${escapeHtml(d.outbound)}</span>`;
+    const connMeta = cnt > 0 ? `<span class="sub-meta">${escapeHtml(t('ov.dev_conns', { n: cnt }))}</span>` : `<span class="sub-meta">${escapeHtml(t('ov.dev_no_conns'))}</span>`;
+    const stCell = rowEl.querySelector('[data-slot="state"]');
+    if (stCell) stCell.innerHTML = `${formatDevState(d.state)}<span class="sub-meta">${escapeHtml(d.mac || '-')}</span>`;
+    const curCell = rowEl.querySelector('[data-slot="current"]');
+    if (curCell) curCell.innerHTML = `${obBadge}${connMeta}`;
+    const devLabel = d.alias || d.hostname || '';
+    const inp = rowEl.querySelector('input[data-alias-ip]');
+    if (inp) {
+      const prevServerAlias = inp.dataset.serverAlias || '';
+      const aliasDirty = inp.value !== prevServerAlias;
+      inp.dataset.serverAlias = devLabel;
+      if (!aliasDirty && document.activeElement !== inp && inp.value !== devLabel) {
+        inp.value = devLabel;
+        syncElementTitle(inp);
+      }
+    }
+    const sel = rowEl.querySelector('select[data-ob-ip]');
+    if (sel) {
+      const rk = sel.dataset.rowKey || rowKey;
+      syncLiveSelectValue(sel, d.outbound, (ob) => onDevSelectChange(ob, rk));
+    }
+  };
+  hotspotDevs.forEach((d, i) => patchDev(d, 'hs-' + i));
+  usbDevs.forEach((d, i) => patchDev(d, 'usb-' + i));
+}
+
+function captureDirtyDeviceEdits(tb) {
+  const dirty = {};
+  if (!tb) return dirty;
+  const localSel = tb.querySelector('#local-ob-sel');
+  if (localSel && localSel.dataset.serverOb && localSel.value !== localSel.dataset.serverOb) {
+    dirty.local = { ob: localSel.value };
+  }
+  const hsSel = tb.querySelector('#hotspot-ob-sel');
+  if (hsSel && hsSel.dataset.serverOb && hsSel.value !== hsSel.dataset.serverOb) {
+    dirty.hotspot = { ob: hsSel.value };
+  }
+  tb.querySelectorAll('tr[data-row-id^="dev:"]').forEach(tr => {
+    const id = tr.dataset.rowId;
+    const rec = {};
+    const inp = tr.querySelector('input[data-alias-ip]');
+    if (inp && inp.value !== (inp.dataset.serverAlias || '')) {
+      rec.alias = inp.value;
+    }
+    const sel = tr.querySelector('select[data-ob-ip]');
+    if (sel && sel.dataset.serverOb && sel.value !== sel.dataset.serverOb) {
+      rec.ob = sel.value;
+    }
+    if (rec.alias !== undefined || rec.ob !== undefined) {
+      dirty[id] = rec;
+    }
+  });
+  return dirty;
+}
+
+function restoreDirtyDeviceEdits(tb, dirty) {
+  if (!tb || !dirty) return;
+  if (dirty.local && dirty.local.ob) {
+    const sel = tb.querySelector('#local-ob-sel');
+    if (sel) {
+      sel.value = dirty.local.ob;
+      onLocalSelectChange(sel.dataset.serverOb || '');
+      syncElementTitle(sel);
+    }
+  }
+  if (dirty.hotspot && dirty.hotspot.ob) {
+    const sel = tb.querySelector('#hotspot-ob-sel');
+    if (sel) {
+      sel.value = dirty.hotspot.ob;
+      onHotspotSelectChange(sel.dataset.serverOb || '');
+      syncElementTitle(sel);
+    }
+  }
+  tb.querySelectorAll('tr[data-row-id^="dev:"]').forEach(tr => {
+    const rec = dirty[tr.dataset.rowId];
+    if (!rec) return;
+    if (rec.alias !== undefined) {
+      const inp = tr.querySelector('input[data-alias-ip]');
+      if (inp) {
+        inp.value = rec.alias;
+        syncElementTitle(inp);
+      }
+    }
+    if (rec.ob !== undefined) {
+      const sel = tr.querySelector('select[data-ob-ip]');
+      if (sel) {
+        sel.value = rec.ob;
+        onDevSelectChange(sel.dataset.serverOb || '', sel.dataset.rowKey || '');
+        syncElementTitle(sel);
+      }
+    }
+  });
+}
+
+function renderDevices(opts = {}) {
   const tb = document.getElementById('devicesBody');
+  if (!tb) return;
   const st = state.status || {};
   const devs = st.devices || [];
   const localOb = st.local_outbound || 'direct';
   const localDirect = localOb === 'direct';
   const localBadge = localDirect ? `<span class="badge warn">${escapeHtml(t('common.direct_badge'))}</span>` : `<span class="badge ok">● ${escapeHtml(localOb)}</span>`;
   const localConnMeta = state.localConnCount > 0 ? `<span class="sub-meta">${escapeHtml(t('ov.dev_conns', { n: state.localConnCount }))}</span>` : `<span class="sub-meta">${escapeHtml(t('ov.dev_no_conns'))}</span>`;
-  const localRow = `
-    <tr>
-      <td><code>${escapeHtml(t('ov.local_tag'))}</code><span class="sub-meta">${escapeHtml(t('ov.local_sub'))}</span></td>
-      <td><span>${escapeHtml(t('ov.local_name'))}</span><span class="sub-meta">${escapeHtml(t('ov.local_bypass'))}</span></td>
-      <td>
-        ${st.sing_box_running ? `<span class="badge ok">${escapeHtml(t('ov.local_guard'))}</span>` : `<span class="badge err">${escapeHtml(t('ov.local_stopped'))}</span>`}
-        <span class="sub-meta">${escapeHtml(st.wlan_ip || t('ov.local_net_fallback'))}</span>
-      </td>
-      <td>
-        ${localBadge}
-        ${localConnMeta}
-      </td>
-      <td>
-        <select id="local-ob-sel" onchange="onLocalSelectChange('${escapeHtml(localOb)}')">${outboundOptions(localOb)}</select>
-      </td>
-      <td>
-        <button id="local-ob-btn" class="btn secondary sm" onclick="assignLocal()">${escapeHtml(t('common.save_apply'))}</button>
-      </td>
-    </tr>
-  `;
+  const localStateHtml = `${st.sing_box_running ? `<span class="badge ok">${escapeHtml(t('ov.local_guard'))}</span>` : `<span class="badge err">${escapeHtml(t('ov.local_stopped'))}</span>`}<span class="sub-meta">${escapeHtml(st.wlan_ip || t('ov.local_net_fallback'))}</span>`;
+  const localCurrentHtml = `${localBadge}${localConnMeta}`;
+
   const blockedList = st.blocked_macs || [];
   const blockedSet = new Set(blockedList.map(b => String(b.mac || '').toLowerCase()));
   const usbDevs = devs.filter(d => d.source !== 'hotspot');
@@ -403,6 +662,7 @@ function renderDevices() {
   const hsDevConnSum = hotspotDevs.reduce((acc, d) => acc + (state.connByIP[d.ip] || 0), 0);
   if (hsDevConnSum > hsConnTotal) hsConnTotal = hsDevConnSum;
   const hsConnMeta = hsConnTotal > 0 ? `<span class="sub-meta">${escapeHtml(t('ov.dev_conns', { n: hsConnTotal }))}</span>` : `<span class="sub-meta">${escapeHtml(t('ov.dev_no_conns'))}</span>`;
+  const hsCurrentHtml = `${hsBadge}${hsConnMeta}`;
   const hsSubLeft = hs.active
     ? `${hs.ssid ? hs.ssid + ' · ' : ''}${hs.iface || 'swlan0'} (${hs.subnet || hs.ip || ''})`
     : (hs.ssid ? `${hs.ssid} · ${t('ov.hotspot_sub_idle')}` : t('ov.hotspot_sub_idle'));
@@ -417,26 +677,8 @@ function renderDevices() {
   const hsCountLabel = blockedList.length > 0
     ? t('ov.hotspot_clients_blocked', { n: hotspotDevs.length, b: blockedList.length })
     : t('ov.hotspot_clients', { n: hotspotDevs.length });
-  const hsToggleHtml = hsHasChildren
-    ? `<button type="button" class="hs-toggle" onclick="toggleHotspotChildren()" title="${escapeHtml(t('ov.hotspot_toggle_title'))}">${hsArrow} ${escapeHtml(hsCountLabel)}</button>`
-    : `<span class="badge info">${escapeHtml(t('ov.src_hotspot'))}</span>`;
-  const hotspotRow = `
-    <tr class="hotspot-parent-row">
-      <td><div class="dev-ip-cell"><code>${escapeHtml(t('ov.hotspot_tag'))}</code>${hsToggleHtml}</div><span class="sub-meta">${escapeHtml(hsSubLeft)}</span></td>
-      <td><span>${escapeHtml(t('ov.hotspot_name'))}</span><span class="sub-meta">${escapeHtml(t('ov.hotspot_tip'))}</span></td>
-      <td>${hsStateHtml}</td>
-      <td>
-        ${hsBadge}
-        ${hsConnMeta}
-      </td>
-      <td>
-        <select id="hotspot-ob-sel" onchange="onHotspotSelectChange('${escapeHtml(hsOb)}')">${outboundOptions(hsOb)}</select>
-      </td>
-      <td class="actions-nowrap">
-        <button id="hotspot-ob-btn" class="btn secondary sm" onclick="assignHotspot()">${escapeHtml(t('common.save_apply'))}</button> ${hsPowerBtn}
-      </td>
-    </tr>
-  `;
+  const hsToggleText = `${hsArrow} ${hsCountLabel}`;
+
   const dedicatedIPs = new Set();
   for (const r of (state.rules || [])) {
     if (Array.isArray(r.source_ip_cidr) && r.source_ip_cidr.length === 1 && (!r.ip_cidr || !r.ip_cidr.length) && (!r.domain_suffix || !r.domain_suffix.length) && (!r.rule_set || !r.rule_set.length)) {
@@ -444,6 +686,72 @@ function renderDevices() {
       if (c.endsWith('/32')) dedicatedIPs.add(c.slice(0, -3));
     }
   }
+
+  const devStructPart = (d, isHS) => {
+    const isOfflineCfg = d.state === 'CONFIGURED' || d.state === 'FAILED' || d.state === 'INCOMPLETE';
+    const canDelete = isOfflineCfg || dedicatedIPs.has(d.ip);
+    const hasKick = isHS && !!d.mac;
+    return `${d.ip}:${isOfflineCfg ? 1 : 0}:${canDelete ? 1 : 0}:${hasKick ? d.mac : ''}`;
+  };
+  const structSig = [
+    hs.active ? '1' : '0',
+    state.hotspotExpanded ? '1' : '0',
+    hsHasChildren ? '1' : '0',
+    hotspotDevs.map(d => devStructPart(d, true)).join(','),
+    blockedList.map(b => `${b.mac}:${b.last_ip || ''}`).join(','),
+    usbDevs.map(d => devStructPart(d, false)).join(',')
+  ].join('|');
+  const curLang = I18N.getLang();
+  const patchCtx = { st, localOb, localStateHtml, localCurrentHtml, hsSubLeft, hsStateHtml, hsCurrentHtml, hsToggleText, hotspotDevs, usbDevs, hsOb };
+
+  // Fast path: table structure unchanged -> patch only dynamic cells in-place without touching inputs/selects
+  if (opts.live && tb.dataset.structSig === structSig && tb.dataset.lang === curLang) {
+    patchDevicesInPlace(tb, patchCtx);
+    return;
+  }
+
+  // If user is actively focused on an input/select inside the table during a live tick, defer structural rebuild
+  if (opts.live && document.activeElement && tb.contains(document.activeElement) &&
+      (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT')) {
+    pendingDevicesRebuild = true;
+    patchDevicesInPlace(tb, patchCtx);
+    return;
+  }
+
+  const dirtyEdits = opts.live ? captureDirtyDeviceEdits(tb) : null;
+  pendingDevicesRebuild = false;
+
+  const localRow = `
+    <tr data-row-id="local">
+      <td><code>${escapeHtml(t('ov.local_tag'))}</code><span class="sub-meta">${escapeHtml(t('ov.local_sub'))}</span></td>
+      <td><span>${escapeHtml(t('ov.local_name'))}</span><span class="sub-meta">${escapeHtml(t('ov.local_bypass'))}</span></td>
+      <td data-slot="state">${localStateHtml}</td>
+      <td data-slot="current">${localCurrentHtml}</td>
+      <td>
+        <select id="local-ob-sel" data-server-ob="${escapeHtml(localOb)}" onchange="onLocalSelectChange('${escapeHtml(localOb)}')">${outboundOptions(localOb)}</select>
+      </td>
+      <td>
+        <button id="local-ob-btn" class="btn secondary sm" onclick="assignLocal()">${escapeHtml(t('common.save_apply'))}</button>
+      </td>
+    </tr>
+  `;
+  const hsToggleHtml = hsHasChildren
+    ? `<button type="button" class="hs-toggle" data-slot="hs-toggle" onclick="toggleHotspotChildren()" title="${escapeHtml(t('ov.hotspot_toggle_title'))}">${escapeHtml(hsToggleText)}</button>`
+    : `<span class="badge info">${escapeHtml(t('ov.src_hotspot'))}</span>`;
+  const hotspotRow = `
+    <tr class="hotspot-parent-row" data-row-id="hotspot">
+      <td><div class="dev-ip-cell"><code>${escapeHtml(t('ov.hotspot_tag'))}</code>${hsToggleHtml}</div><span class="sub-meta" data-slot="hs-sub">${escapeHtml(hsSubLeft)}</span></td>
+      <td><span>${escapeHtml(t('ov.hotspot_name'))}</span><span class="sub-meta">${escapeHtml(t('ov.hotspot_tip'))}</span></td>
+      <td data-slot="state">${hsStateHtml}</td>
+      <td data-slot="current">${hsCurrentHtml}</td>
+      <td>
+        <select id="hotspot-ob-sel" data-server-ob="${escapeHtml(hsOb)}" onchange="onHotspotSelectChange('${escapeHtml(hsOb)}')">${outboundOptions(hsOb)}</select>
+      </td>
+      <td class="actions-nowrap">
+        <button id="hotspot-ob-btn" class="btn secondary sm" onclick="assignHotspot()">${escapeHtml(t('common.save_apply'))}</button> ${hsPowerBtn}
+      </td>
+    </tr>
+  `;
   const renderDevRow = (d, rowKey, isHotspotChild) => {
     const cnt = state.connByIP[d.ip] || 0;
     const isDirect = d.outbound === 'direct';
@@ -466,22 +774,22 @@ function renderDevices() {
       ? ` <button class="btn secondary sm" onclick="blockHotspotDevice('${escapeHtml(d.mac)}', '${escapeHtml(d.ip)}', '${escapeHtml(devLabel)}')">${escapeHtml(t('ov.hotspot_kick'))}</button>`
       : '';
     return `
-    <tr class="${rowCls}">
+    <tr class="${rowCls}" data-row-id="dev:${escapeHtml(d.ip)}">
       <td>${ipCell}</td>
       <td>
-        <input id="alias-${rowKey}" value="${escapeHtml(devLabel)}" placeholder="${escapeHtml(t('ov.dev_alias_ph'))}" style="width:140px" />
+        <input id="alias-${rowKey}" data-alias-ip="${escapeHtml(d.ip)}" data-server-alias="${escapeHtml(devLabel)}" value="${escapeHtml(devLabel)}" placeholder="${escapeHtml(t('ov.dev_alias_ph'))}" style="width:140px" />
         <button class="btn secondary sm" onclick="saveAlias('${escapeHtml(d.ip)}', '${rowKey}')">${escapeHtml(t('ov.dev_save_alias'))}</button>
       </td>
-      <td>
+      <td data-slot="state">
         ${formatDevState(d.state)}
         <span class="sub-meta">${escapeHtml(d.mac || '-')}</span>
       </td>
-      <td>
+      <td data-slot="current">
         ${obBadge}
         ${connMeta}
       </td>
       <td>
-        <select id="dev-ob-${rowKey}" onchange="onDevSelectChange('${escapeHtml(d.outbound)}', '${rowKey}')">${outboundOptions(d.outbound)}</select>
+        <select id="dev-ob-${rowKey}" data-ob-ip="${escapeHtml(d.ip)}" data-row-key="${rowKey}" data-server-ob="${escapeHtml(d.outbound)}" onchange="onDevSelectChange('${escapeHtml(d.outbound)}', '${rowKey}')">${outboundOptions(d.outbound)}</select>
       </td>
       <td class="actions-nowrap">
         <button id="dev-btn-${rowKey}" class="btn secondary sm" onclick="assignDevice('${escapeHtml(d.ip)}', '${rowKey}')">${escapeHtml(t('common.save_apply'))}</button>${kickBtn}${delBtn}
@@ -493,7 +801,7 @@ function renderDevices() {
   const blockedRows = blockedList.map(b => {
     const rowCls = 'hotspot-child-row hotspot-blocked-row' + (state.hotspotExpanded ? '' : ' hidden');
     return `
-    <tr class="${rowCls}">
+    <tr class="${rowCls}" data-row-id="blocked:${escapeHtml(b.mac)}">
       <td><div class="dev-ip-cell hs-child-indent"><span class="hs-tree-branch">└</span><code>${escapeHtml(b.last_ip || b.mac)}</code><span class="badge err">${escapeHtml(t('ov.hotspot_blocked_badge'))}</span></div></td>
       <td><span>${escapeHtml(b.name || t('ov.hotspot_blocked_unnamed'))}</span><span class="sub-meta">${escapeHtml(b.blocked_at || '')}</span></td>
       <td><span class="badge err">${escapeHtml(t('ov.hotspot_blocked_state'))}</span><span class="sub-meta">${escapeHtml(b.mac)}</span></td>
@@ -504,17 +812,22 @@ function renderDevices() {
     `;
   }).join('');
   const usbRows = usbDevs.map((d, i) => renderDevRow(d, 'usb-' + i, false)).join('');
+  tb.dataset.structSig = structSig;
+  tb.dataset.lang = curLang;
   if (!devs.length && !blockedList.length) {
     tb.innerHTML = localRow + hotspotRow + `<tr><td colspan="6" class="hint">${escapeHtml(t('ov.dev_empty'))}</td></tr>`;
+    if (dirtyEdits) restoreDirtyDeviceEdits(tb, dirtyEdits);
     return;
   }
   tb.innerHTML = localRow + hotspotRow + hotspotChildRows + blockedRows + usbRows;
+  if (dirtyEdits) restoreDirtyDeviceEdits(tb, dirtyEdits);
+  if (opts.live) syncAllInputTitles();
 }
 
 function toggleHotspotChildren() {
   state.hotspotExpanded = !state.hotspotExpanded;
   try { localStorage.setItem('s8_hotspot_expanded', state.hotspotExpanded ? '1' : '0'); } catch (_) {}
-  renderDevices();
+  renderDevices({ live: false });
   syncAllInputTitles();
 }
 
@@ -522,7 +835,8 @@ function onLocalSelectChange(currentOb) {
   const sel = document.getElementById('local-ob-sel');
   const btn = document.getElementById('local-ob-btn');
   if (!sel || !btn) return;
-  if (sel.value !== currentOb) {
+  const baseOb = sel.dataset.serverOb || currentOb;
+  if (sel.value !== baseOb) {
     btn.className = 'btn sm';
     btn.textContent = t('common.save_apply_dirty');
   } else {
@@ -546,7 +860,8 @@ function onHotspotSelectChange(currentOb) {
   const sel = document.getElementById('hotspot-ob-sel');
   const btn = document.getElementById('hotspot-ob-btn');
   if (!sel || !btn) return;
-  if (sel.value !== currentOb) {
+  const baseOb = sel.dataset.serverOb || currentOb;
+  if (sel.value !== baseOb) {
     btn.className = 'btn sm';
     btn.textContent = t('common.save_apply_dirty');
   } else {
@@ -614,7 +929,8 @@ function onDevSelectChange(currentOb, idx) {
   const sel = document.getElementById('dev-ob-' + idx);
   const btn = document.getElementById('dev-btn-' + idx);
   if (!sel || !btn) return;
-  if (sel.value !== currentOb) {
+  const baseOb = sel.dataset.serverOb || currentOb;
+  if (sel.value !== baseOb) {
     btn.className = 'btn sm';
     btn.textContent = t('common.save_apply_dirty');
   } else {
@@ -1764,7 +2080,7 @@ function toggleAllGroups() {
   renderGroups();
 }
 
-function renderGroups() {
+function renderGroups(opts = {}) {
   const wrap = document.getElementById('groupsList');
   if (!wrap) return;
   const toggleAllBtn = document.getElementById('btnToggleAllGroups');
@@ -1776,7 +2092,7 @@ function renderGroups() {
     wrap.innerHTML = `<p class="hint">${escapeHtml(t('grp.empty'))}</p>`;
     return;
   }
-  wrap.innerHTML = state.groups.map((g, gi) => {
+  const cards = state.groups.map((g, gi) => {
     const stLabel = g.strategy === 'latency' ? t('grp.strategy_latency') : t('grp.strategy_stable');
     const enBadge = g.enabled !== false ? `<span class="badge ok">${escapeHtml(t('grp.auto_on'))}</span>` : `<span class="badge warn">${escapeHtml(t('grp.auto_off'))}</span>`;
     const cur = g.effective_current || g.current || '-';
@@ -1864,8 +2180,10 @@ function renderGroups() {
           `${fmtRelTime(h.at)} <code>${escapeHtml(h.from || '-')}</code> → <code>${escapeHtml(h.to)}</code> (${escapeHtml(h.reason)})`
         ).join('; ') + `</div>`
       : '';
-    return `
-      <div class="group-card">
+    const geoProg = groupGeoProgress[g.tag];
+    const geoBtnText = geoProg ? t('grp.probe_geo_prog', geoProg) : t('grp.probe_geo_btn');
+    const geoBtnDisabled = geoProg ? ' disabled' : '';
+    const innerHtml = `
         <div class="group-head" style="cursor:pointer;${expanded ? '' : 'margin-bottom:0'}" onclick="toggleGroupCard('${escapeHtml(g.tag)}')" title="${escapeHtml(t('grp.toggle_title'))}">
           <div>
             <b style="font-size:15px">${escapeHtml(g.tag)}</b>
@@ -1879,7 +2197,7 @@ function renderGroups() {
             <span class="sub-meta">${escapeHtml(t('grp.meta_line', { intv: g.interval_sec || 60, fail: g.fail_threshold || 2, cool: g.cooldown_sec || 300, margin: g.switch_margin_pct || 25, eval: evalMeta, sw: '' }))}${swMeta}</span>
           </div>
           <div class="actions" onclick="event.stopPropagation()">
-            <button id="grp-geo-btn-${gi}" class="btn secondary sm" onclick="probeGroupGeo(${gi})">${escapeHtml(t('grp.probe_geo_btn'))}</button>
+            <button id="grp-geo-btn-${gi}" class="btn secondary sm"${geoBtnDisabled} onclick="probeGroupGeo(${gi})">${escapeHtml(geoBtnText)}</button>
             <button class="btn sm" onclick="evaluateGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('grp.eval_one'))}</button>
             <button class="btn secondary sm" onclick="openGroupModal(${gi})">${escapeHtml(t('common.edit'))}</button>
             <button class="btn danger sm" onclick="deleteGroup('${escapeHtml(g.tag)}')">${escapeHtml(t('common.delete'))}</button>
@@ -1902,9 +2220,28 @@ function renderGroups() {
           </table>
           ${histHtml}
         </div>
-      </div>
-    `;
-  }).join('');
+      `;
+    return { tag: g.tag, innerHtml };
+  });
+
+  if (opts.live) {
+    const existing = wrap.querySelectorAll(':scope > .group-card');
+    if (existing.length === cards.length && Array.from(existing).every((el, idx) => el.dataset.groupTag === cards[idx].tag)) {
+      cards.forEach((c, idx) => {
+        const el = existing[idx];
+        if (el.dataset.cardHtml !== c.innerHtml) {
+          el.innerHTML = c.innerHtml;
+          el.dataset.cardHtml = c.innerHtml;
+        }
+      });
+      return;
+    }
+  }
+
+  wrap.innerHTML = cards.map(c => `<div class="group-card" data-group-tag="${escapeHtml(c.tag)}">${c.innerHtml}</div>`).join('');
+  wrap.querySelectorAll(':scope > .group-card').forEach((el, idx) => {
+    if (cards[idx]) el.dataset.cardHtml = cards[idx].innerHtml;
+  });
 }
 
 function openGroupModal(idx) {
@@ -2005,42 +2342,50 @@ async function probeGroupGeo(gi) {
   if (!g || !(g.members || []).length) return;
   const members = g.members.filter(m => m && m !== 'direct');
   if (!members.length) return;
+  if (groupGeoProgress[g.tag]) return;
   const btn = document.getElementById('grp-geo-btn-' + gi);
   if (btn && btn.disabled) return;
   let done = 0, ok = 0;
+  groupGeoProgress[g.tag] = { done: 0, total: members.length };
   const setBtn = () => {
+    groupGeoProgress[g.tag] = { done, total: members.length };
     const b = document.getElementById('grp-geo-btn-' + gi);
     if (!b) return;
     b.disabled = true;
     b.textContent = t('grp.probe_geo_prog', { done, total: members.length });
   };
   setBtn();
-  let cursor = 0;
-  const concurrency = Math.min(3, members.length);
-  const worker = async () => {
-    while (cursor < members.length) {
-      const tag = members[cursor++];
-      try {
-        const res = await fetch('/api/nodes/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tag })
-        }).then(r => r.json());
-        state.testResults[tag] = res;
-        if (res && res.ok) ok++;
-      } catch (_) {}
-      done++;
-      setBtn();
-    }
-  };
-  await Promise.all(Array.from({ length: concurrency }, worker));
-  let ev = 0;
   try {
-    const rec = await api('/api/subscriptions/reconcile-regions', { method: 'POST' });
-    ev = rec.evicted || 0;
-  } catch (_) {}
-  await refreshAll();
-  toast(t('grp.probe_geo_done', { tag: g.tag, ok, total: members.length, ev }));
+    let cursor = 0;
+    const concurrency = Math.min(3, members.length);
+    const worker = async () => {
+      while (cursor < members.length) {
+        const tag = members[cursor++];
+        try {
+          const res = await fetch('/api/nodes/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tag })
+          }).then(r => r.json());
+          state.testResults[tag] = res;
+          if (res && res.ok) ok++;
+        } catch (_) {}
+        done++;
+        setBtn();
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+    let ev = 0;
+    try {
+      const rec = await api('/api/subscriptions/reconcile-regions', { method: 'POST' });
+      ev = rec.evicted || 0;
+    } catch (_) {}
+    delete groupGeoProgress[g.tag];
+    await refreshAll();
+    toast(t('grp.probe_geo_done', { tag: g.tag, ok, total: members.length, ev }));
+  } finally {
+    delete groupGeoProgress[g.tag];
+  }
 }
 
 async function evaluateGroup(tag) {
@@ -2815,9 +3160,11 @@ function waitForPanelReconnect(expectVer) {
 }
 
 window.onPanelLangChanged = function () {
+  renderOverviewAutoRefreshBtn();
+  renderGroupsAutoRefreshBtn();
   if (state.status) {
     renderStatus();
-    renderDevices();
+    renderDevices({ live: false });
     renderSubscriptions();
     renderNodes();
     renderGroups();
@@ -2843,5 +3190,24 @@ window.onPanelLangChanged = function () {
   syncAllInputTitles();
 };
 
+const devicesBodyEl = document.getElementById('devicesBody');
+if (devicesBodyEl) {
+  devicesBodyEl.addEventListener('focusout', () => {
+    if (!pendingDevicesRebuild) return;
+    setTimeout(() => {
+      if (!pendingDevicesRebuild) return;
+      const tb = document.getElementById('devicesBody');
+      if (tb && document.activeElement && tb.contains(document.activeElement) &&
+          (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT')) {
+        return;
+      }
+      renderDevices({ live: true });
+    }, 150);
+  });
+}
+
 I18N.applyI18nDOM();
+renderOverviewAutoRefreshBtn();
+renderGroupsAutoRefreshBtn();
 refreshAll();
+startOverviewAutoRefresh();

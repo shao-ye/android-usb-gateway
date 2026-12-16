@@ -550,6 +550,38 @@ func IsCellularIface(name string) bool {
 	return strings.HasPrefix(name, "rmnet_data") || strings.HasPrefix(name, "ccmni")
 }
 
+var (
+	cellOpMu       sync.Mutex
+	cellOpCached   string
+	cellOpCachedAt time.Time
+)
+
+func readCellularOperator() string {
+	cellOpMu.Lock()
+	if !cellOpCachedAt.IsZero() && time.Since(cellOpCachedAt) < 60*time.Second {
+		op := cellOpCached
+		cellOpMu.Unlock()
+		return op
+	}
+	cellOpMu.Unlock()
+
+	var result string
+	if out, err := exec.Command("getprop", "gsm.operator.alpha").Output(); err == nil {
+		op := strings.Trim(strings.TrimSpace(string(out)), ",")
+		for _, p := range strings.Split(op, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				result = p
+				break
+			}
+		}
+	}
+	cellOpMu.Lock()
+	cellOpCached = result
+	cellOpCachedAt = time.Now()
+	cellOpMu.Unlock()
+	return result
+}
+
 // DetectCellular returns the currently active Android cellular interface and IPv4 address.
 func DetectCellular() CellularInfo {
 	var candidates []string
@@ -578,17 +610,7 @@ func DetectCellular() CellularInfo {
 		}
 	}
 	var info CellularInfo
-	if out, err := exec.Command("getprop", "gsm.operator.alpha").Output(); err == nil {
-		op := strings.Trim(strings.TrimSpace(string(out)), ",")
-		if parts := strings.Split(op, ","); len(parts) > 0 {
-			for _, p := range parts {
-				if p = strings.TrimSpace(p); p != "" {
-					info.Operator = p
-					break
-				}
-			}
-		}
-	}
+	info.Operator = readCellularOperator()
 	for _, c := range candidates {
 		if ipCIDR, _, _ := readIfaceIPv4Net(c); ipCIDR != "" {
 			info.Active = true
