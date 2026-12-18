@@ -147,3 +147,19 @@ jobs:
             dist/s8-panel
             dist/SHA256SUMS.txt
           generate_release_notes: true
+
+      - name: Sync static download badge on main
+        run: |
+          VER_UPPER=$(echo "${GITHUB_REF_NAME}" | tr '[:lower:]' '[:upper:]')
+          git fetch origin main
+          git checkout -B main origin/main
+          if [ -f docs/badge-download.svg ]; then
+            sed -i -E "s/V[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9]+)*/${VER_UPPER}/g" docs/badge-download.svg
+            if ! git diff --quiet docs/badge-download.svg; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add docs/badge-download.svg
+              git commit -m "docs: sync download badge to ${VER_UPPER} [skip ci]"
+              git push origin main
+            fi
+          fi
